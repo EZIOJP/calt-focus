@@ -479,6 +479,11 @@ New calendar day (DayLoopTick)
 `cursor.exe` productive score to **0** (classify_rules also scores it 15) so
 editor/agent idle cannot inflate `productive_minutes` or dual-gate free.
 
+**Sleep windows:** `sleep_windows.json` (from ZeppBridge pull) **clips** productive
+intervals that overlap sleep. It must not subtract full sleep duration from the
+day total (that wrongly zeroed daytime Colab/study after a watch sync). Naive sleep
+timestamps are **local wall time**; session stamps use `Z` — do not parse both as UTC.
+
 **Reward / day pass:** `reward.claim` and `day.grant_pass` require Bible done
 today (`bible_required`); both clear study-temp kills (cursor) when granting free.
 

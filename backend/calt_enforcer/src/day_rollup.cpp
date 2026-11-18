@@ -320,7 +320,7 @@ struct Interval {
 };
 
 long long ParseIsoToUnixApprox(const std::string& iso) {
-  // Accept YYYY-MM-DDTHH:MM:SS… (UTC or local — treat as wall for merge only)
+  // YYYY-MM-DDTHH:MM:SS… — Z / ±offset = UTC wall; bare local (sleep_windows) = PC local.
   if (iso.size() < 19) return 0;
   int Y = atoi(iso.substr(0, 4).c_str());
   int M = atoi(iso.substr(5, 2).c_str());
@@ -328,16 +328,24 @@ long long ParseIsoToUnixApprox(const std::string& iso) {
   int h = atoi(iso.substr(11, 2).c_str());
   int m = atoi(iso.substr(14, 2).c_str());
   int s = atoi(iso.substr(17, 2).c_str());
-  SYSTEMTIME st{};
-  st.wYear = (WORD)Y;
-  st.wMonth = (WORD)M;
-  st.wDay = (WORD)D;
-  st.wHour = (WORD)h;
-  st.wMinute = (WORD)m;
-  st.wSecond = (WORD)s;
+  SYSTEMTIME wall{};
+  wall.wYear = (WORD)Y;
+  wall.wMonth = (WORD)M;
+  wall.wDay = (WORD)D;
+  wall.wHour = (WORD)h;
+  wall.wMinute = (WORD)m;
+  wall.wSecond = (WORD)s;
+
+  // tracked_sessions / day bounds use …Z. sleep_windows uses naive local wall times.
+  const bool asUtc =
+      iso.find('Z') != std::string::npos || iso.find('z') != std::string::npos;
+
+  SYSTEMTIME utc = wall;
+  if (!asUtc) {
+    if (!TzSpecificLocalTimeToSystemTime(nullptr, &wall, &utc)) utc = wall;
+  }
   FILETIME ft;
-  // Treat as UTC for ordering consistency with Z stamps; local stamps still order correctly same day.
-  SystemTimeToFileTime(&st, &ft);
+  SystemTimeToFileTime(&utc, &ft);
   ULARGE_INTEGER uli;
   uli.LowPart = ft.dwLowDateTime;
   uli.HighPart = ft.dwHighDateTime;
@@ -360,6 +368,27 @@ long long MergeSeconds(std::vector<Interval>& iv) {
   }
   total += (curB - curA);
   return total > 0 ? total : 0;
+}
+
+/** Remove overlap with cut windows (e.g. sleep). Do NOT subtract sleep duration from totals. */
+std::vector<Interval> SubtractIntervals(std::vector<Interval> src,
+                                        const std::vector<Interval>& cut) {
+  for (const auto& c : cut) {
+    if (c.b <= c.a) continue;
+    std::vector<Interval> next;
+    next.reserve(src.size() + 2);
+    for (const auto& s : src) {
+      if (s.b <= s.a) continue;
+      if (s.b <= c.a || s.a >= c.b) {
+        next.push_back(s);
+        continue;
+      }
+      if (s.a < c.a) next.push_back({s.a, c.a});
+      if (s.b > c.b) next.push_back({c.b, s.b});
+    }
+    src.swap(next);
+  }
+  return src;
 }
 
 std::string JsonEscape(const std::string& s) {
@@ -529,11 +558,10 @@ void TickDayRollup(const std::wstring& dbPath, const std::wstring& behaviorDir) 
   sqlite3_finalize(st);
   sqlite3_close(db);
 
-  long long prodSec = MergeSeconds(productive);
-  // Optional sleep subtract
+  // Optional sleep clip — only remove productive intervals that overlap sleep,
+  // never subtract full sleep duration (that zeroed daytime Colab/study after Zepp pull).
   std::string sleepBody = ReadFileUtf8(Join(behaviorDir, L"sleep_windows.json"));
-  if (!sleepBody.empty() && sleepBody.find(today) != std::string::npos) {
-    // Best-effort: subtract each {"start","end"} if present for today
+  if (!sleepBody.empty() && sleepBody.find(today) != std::string::npos && !productive.empty()) {
     std::vector<Interval> sleep;
     size_t p = 0;
     while (true) {
@@ -550,14 +578,9 @@ void TickDayRollup(const std::wstring& dbPath, const std::wstring& behaviorDir) 
       long long b = ParseIsoToUnixApprox(ee);
       if (b > a) sleep.push_back({a, b});
     }
-    if (!sleep.empty() && !productive.empty()) {
-      // Crude: subtract sleep total from productive (not perfect clip; good enough until P5c)
-      long long sleepSec = MergeSeconds(sleep);
-      if (prodSec > sleepSec) prodSec -= sleepSec;
-      else
-        prodSec = 0;
-    }
+    if (!sleep.empty()) productive = SubtractIntervals(std::move(productive), sleep);
   }
+  long long prodSec = MergeSeconds(productive);
 
   struct ActRow {
     std::string key;

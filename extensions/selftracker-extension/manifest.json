@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CALT SelfTracker (Edge / Chrome)",
-  "version": "1.5.28",
+  "version": "1.5.30",
   "description": "Browse tracking via calt_msg_host track_tab. SoftLand = CALT Gate. Study :8000 optional debug only.",
   "permissions": [
     "tabs",

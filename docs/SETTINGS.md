@@ -416,8 +416,8 @@ Focus desktop only. No bypass — points to SoftLand UNLOCK + Disarm, then tray 
 | Import SoftLand lists | File picker → `softland.patch_site_rules` from JSON `site_rules` / policy backup | Focus-native |
 | Reveal last export | Native `behavior_file` reveal on `productivity_export.json` | Focus-native |
 | Update check / Update UI / stack / Apply | `focus_shell` → tray UpdateUi / UpdateStack / ApplyPendingUpdate; reads `pending_update.json` | Focus-native |
-| Body care — sit/stand | Settings → **Day**; prefs + `BodyCareRuntime` nudges; presence-pause + `sit_stand_hint=stand` freezes sit clock | Focus-native |
-| Body care — eye rest | Same prefs; 20–20–20 via Runtime only (panel does not double-notify) | Focus-native |
+| Body care — sit/stand | Settings → **Day**; prefs + `BodyCareRuntime` nudges via tray balloon (`focus_toast`); presence-pause + `sit_stand_hint=stand` freezes sit clock | Focus-native |
+| Body care — eye rest | Same prefs; 20–20–20 via Runtime → tray as **CALT Focus** (browser/Cursor still uses Web Notification host name) | Focus-native |
 | Body care — attention / posture | Prefer `scripts\run\run_bodycare_sidecar.bat` → `body_care.json`; Human.js fallback; Health card + export `body_*` | Focus-native + optional Python sidecar |
 | Body care — calibrate | Settings → Day **Recalibrate** buttons → `POST :8766/calibrate` (or bats) → `body_care_calibration.json` | Sidecar + Focus UI |
 

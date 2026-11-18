@@ -14,8 +14,8 @@
 var TELEMETRY_URL = "http://127.0.0.1:8000/api/behavior/browser-telemetry";
 /** Storage flag: enable Python HTTP browser-telemetry (default false). */
 var PYTHON_TELEMETRY_STORAGE_KEY = "caltPythonTelemetry";
-/** Active / focus cadence (ms). */
-var TELEMETRY_CADENCE_MS = 90000;
+/** Active / focus cadence (ms). Faster so host switches (google→scaler) land sooner. */
+var TELEMETRY_CADENCE_MS = 20000;
 /** When browser idle or locked. */
 var TELEMETRY_IDLE_BACKOFF_MS = 180000;
 /** Max open-tab URLs/domains sampled. */
@@ -90,7 +90,31 @@ async function buildBrowserTelemetryPayload(api, gateCache) {
   var activeTitle = "";
   var tabCount = 0;
   var openTabs = [];
+  /** True only when THIS browser window has OS focus (not Cursor / another app). */
+  var browserFocused = false;
   try {
+    // Critical: tabs in background windows also have active=true. Using any active
+    // tab credits google.com while the focused window is scaler.com (or Cursor).
+    if (api.windows && typeof api.windows.getLastFocused === "function") {
+      try {
+        var focusedWin = await api.windows.getLastFocused({ populate: false });
+        browserFocused = Boolean(focusedWin && focusedWin.focused && focusedWin.type === "normal");
+        if (browserFocused && focusedWin.id != null) {
+          var focusedTabs = await api.tabs.query({ active: true, windowId: focusedWin.id });
+          var ft = focusedTabs && focusedTabs[0];
+          if (ft && ft.url) {
+            var fClean = telemetrySanitizeUrl(ft.url);
+            if (fClean) {
+              activeUrl = TELEMETRY_DOMAIN_ONLY ? telemetryDomain(ft.url) || fClean : fClean;
+              activeTitle = (ft.title || "").slice(0, 160);
+            }
+          }
+        }
+      } catch (eFocus) {
+        /* fall through to all-tabs sample */
+      }
+    }
+
     var all = await api.tabs.query({});
     tabCount = all.length;
     var scored = [];
@@ -107,7 +131,8 @@ async function buildBrowserTelemetryPayload(api, gateCache) {
         active: Boolean(t.active),
         pinned: Boolean(t.pinned),
       });
-      if (t.active) {
+      // Fallback only if getLastFocused failed — still prefer lastFocusedWindow query.
+      if (!activeUrl && t.active) {
         activeUrl = TELEMETRY_DOMAIN_ONLY ? domain : clean;
         activeTitle = (t.title || "").slice(0, 160);
       }
@@ -175,6 +200,7 @@ async function buildBrowserTelemetryPayload(api, gateCache) {
     source: "extension",
     browser: telemetryBrowserLabel(),
     domain_only: Boolean(TELEMETRY_DOMAIN_ONLY),
+    browser_focused: browserFocused,
     active: {
       url: activeUrl || null,
       title: activeTitle || null,
@@ -206,52 +232,62 @@ async function maybePostBrowserTelemetry(api, gateCache, opts) {
     if (!payload) return;
     _telemetryLastPost = now;
 
+    // Do not heartbeat browser time while Cursor/Focus/etc has OS focus — that was
+    // extending msedge:google.com for 15+ minutes while studying on scaler.com.
+    var active = payload.active || {};
+    var canTrack =
+      payload.browser_focused === true &&
+      active.domain &&
+      String(active.domain).length > 0;
+
     // Solo-pack: prefer native msg_host track_tab (works with :8000 stopped).
-    var nativeOk = await new Promise(function (resolve) {
-      try {
-        if (!api.runtime || typeof api.runtime.connectNative !== "function") {
+    var nativeOk = false;
+    if (canTrack) {
+      nativeOk = await new Promise(function (resolve) {
+        try {
+          if (!api.runtime || typeof api.runtime.connectNative !== "function") {
+            resolve(false);
+            return;
+          }
+          var port = api.runtime.connectNative("com.calt.msg_host");
+          var done = false;
+          var timer = setTimeout(function () {
+            if (done) return;
+            done = true;
+            try {
+              port.disconnect();
+            } catch (e) {}
+            resolve(false);
+          }, 900);
+          port.onMessage.addListener(function (msg) {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            try {
+              port.disconnect();
+            } catch (e2) {}
+            resolve(Boolean(msg && msg.ok));
+          });
+          port.onDisconnect.addListener(function () {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve(false);
+          });
+          port.postMessage({
+            type: "track_tab",
+            schema_version: 1,
+            url: active.url || "",
+            title: active.title || "",
+            domain: active.domain || "",
+            focused: true,
+            ts: payload.ts || Date.now(),
+          });
+        } catch (e) {
           resolve(false);
-          return;
         }
-        var port = api.runtime.connectNative("com.calt.msg_host");
-        var done = false;
-        var timer = setTimeout(function () {
-          if (done) return;
-          done = true;
-          try {
-            port.disconnect();
-          } catch (e) {}
-          resolve(false);
-        }, 900);
-        port.onMessage.addListener(function (msg) {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          try {
-            port.disconnect();
-          } catch (e2) {}
-          resolve(Boolean(msg && msg.ok));
-        });
-        port.onDisconnect.addListener(function () {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          resolve(false);
-        });
-        var active = payload.active || {};
-        port.postMessage({
-          type: "track_tab",
-          schema_version: 1,
-          url: active.url || "",
-          title: active.title || "",
-          domain: active.domain || "",
-          focused: true,
-          ts: payload.ts || Date.now(),
-        });
-      } catch (e) {
-        resolve(false);
-      }
-    });
+      });
+    }
 
     if (nativeOk) return;
 

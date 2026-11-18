@@ -88,8 +88,7 @@ extAPI.storage.local.get(
     if (result.tabSwitchCount) tabSwitchCount = result.tabSwitchCount;
     if (Array.isArray(result.outboundQueue)) outboundQueue = result.outboundQueue;
     if (result.gateCache) gateCache = result.gateCache;
-    redirectsEnabled = true;
-    if (result.redirectsEnabled === false) extAPI.storage.local.set({ redirectsEnabled: true });
+    if (typeof result.redirectsEnabled === "boolean") redirectsEnabled = result.redirectsEnabled;
     if (typeof result.caltTabId === "number") caltTabId = result.caltTabId;
     if (result.lastJarvisLine) {
       lastJarvisLine = String(result.lastJarvisLine);
@@ -106,6 +105,8 @@ extAPI.storage.local.get(
 function scheduleAlarms() {
   extAPI.alarms.create("flush", { periodInMinutes: BULK_FLUSH_MINUTES });
   extAPI.alarms.create("ws-keepalive", { periodInMinutes: 2 });
+  // Catch tab switches missed while the MV3 worker slept (scaler vs google.com).
+  extAPI.alarms.create("tab-sync", { periodInMinutes: 1 });
   // Backup heartbeat — Chrome alarms min ~1 min; default period 5 min from server.
   var idleMin = 5;
   try {
@@ -1020,6 +1021,35 @@ function buildTabSessionFields() {
   };
 }
 
+/**
+ * MV3 SW often misses tabs.onActivated while asleep — stale activeUrl then
+ * credits google.com while the visible tab is scaler.com. Re-query the OS-focused
+ * window's active tab whenever we wake / regain focus / flush.
+ */
+async function syncActiveTabFromBrowser(opts) {
+  const switchSession = !opts || opts.switchSession !== false;
+  try {
+    const tabs = await extAPI.tabs.query({ active: true, lastFocusedWindow: true });
+    const tab = tabs && tabs[0];
+    if (!tab || !tab.url) return false;
+    const nextUrl = tab.url;
+    const nextTitle = tab.title || "";
+    const nextId = tab.id != null ? tab.id : activeTabId;
+    const changed =
+      nextUrl !== activeUrl || nextId !== activeTabId || nextTitle !== activeTitle;
+    if (changed && switchSession && activeUrl && windowFocused) {
+      logCurrentSession("tab_resync");
+    }
+    activeTabId = nextId;
+    activeUrl = nextUrl;
+    activeTitle = nextTitle;
+    if (changed) sessionStart = Date.now();
+    return changed;
+  } catch {
+    return false;
+  }
+}
+
 function logCurrentSession(reason = "tab_switch") {
   // CALT SPA (localhost) → study-presence only; never double-count as extension.
   if (isExtensionOrInternalUrl(activeUrl) || isCaltSpaUrl(activeUrl)) return;
@@ -1088,7 +1118,10 @@ extAPI.windows.onFocusChanged.addListener((windowId) => {
     windowFocused = false;
   } else {
     windowFocused = true;
-    sessionStart = Date.now();
+    // Must re-read active tab — SW may still hold a prior google.com URL.
+    void syncActiveTabFromBrowser({ switchSession: false }).then(() => {
+      sessionStart = Date.now();
+    });
   }
 });
 
@@ -1098,7 +1131,9 @@ if (extAPI.idle && extAPI.idle.setDetectionInterval) {
     if (state === "idle" || state === "locked") {
       logCurrentSession("idle");
     } else if (state === "active") {
-      sessionStart = Date.now();
+      void syncActiveTabFromBrowser({ switchSession: false }).then(() => {
+        sessionStart = Date.now();
+      });
     }
   });
 }
@@ -1117,14 +1152,22 @@ extAPI.alarms.onAlarm.addListener((alarm) => {
     if (studyHttpFallback) void pollCaltTabCommand();
     return;
   }
+  if (alarm.name === "tab-sync") {
+    if (windowFocused) void syncActiveTabFromBrowser({ switchSession: true });
+    return;
+  }
   if (alarm.name === "flush") {
     flushOutboundQueue();
-    if (
-      windowFocused &&
-      activeUrl &&
-      !isExtensionOrInternalUrl(activeUrl) &&
-      !isCaltSpaUrl(activeUrl)
-    ) {
+    void (async () => {
+      if (!windowFocused) return;
+      await syncActiveTabFromBrowser({ switchSession: true });
+      if (
+        !activeUrl ||
+        isExtensionOrInternalUrl(activeUrl) ||
+        isCaltSpaUrl(activeUrl)
+      ) {
+        return;
+      }
       const category = classifyUrl(activeUrl, activeTitle);
       const liveEntry = {
         type: "LIVE_SNAPSHOT",
@@ -1148,7 +1191,7 @@ extAPI.alarms.onAlarm.addListener((alarm) => {
       } catch (e) {
         /* ignore */
       }
-    }
+    })();
   }
 });
 
@@ -1188,9 +1231,14 @@ extAPI.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "SET_REDIRECTS") {
-    redirectsEnabled = true;
-    extAPI.storage.local.set({ redirectsEnabled: true });
-    sendResponse({ ok: true, redirectsEnabled: true });
+    // Informational only — real toggle is in CALT Gate popup.
+    redirectsEnabled = Boolean(msg.enabled);
+    extAPI.storage.local.set({ redirectsEnabled });
+    sendResponse({
+      ok: true,
+      redirectsEnabled,
+      note: "Site blocking is handled by CALT Gate — toggle redirects there.",
+    });
     return false;
   }
 

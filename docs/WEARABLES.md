@@ -17,8 +17,9 @@ Amazfit  -->  Zepp phone cloud  -->  ZeppBridge desktop (local zepp.db)
 | **Token** | Settings → Local REST → Bearer `zbk_…` (stored in `behavior/zeppbridge.json`, gitignored) |
 | **Day health** | Read-only `…/ZeppBridge/data/zepp.db` (REST does not expose daily sleep/steps) |
 | **Pull** | Settings → Watch ↔ PC → **Pull from ZeppBridge**, or `python scripts\run\pull_zeppbridge.py` |
+| **Auto** | Desktop Focus pulls once on start when last ingest is &gt;4h old or not today (throttled 3h) |
 
-Keep ZeppBridge open and synced; then pull into Focus. CALT Sync below stays as a fallback.
+Keep ZeppBridge open and synced. ZeppBridge writing `zepp.db` ≠ Focus mirrors updating — Health reads Focus JSON only after a pull. CALT Sync below stays as a fallback.
 
 ### Collector format (schema 3)
 

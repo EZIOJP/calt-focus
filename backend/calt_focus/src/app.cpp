@@ -19,6 +19,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -297,6 +298,17 @@ LRESULT FocusApp::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
   }
   if (msg == WebViewHost::WM_ENFORCER_CMD_RESULT) {
     WebViewHost::DeliverEnforcerCmdResult(lParam);
+    return 0;
+  }
+  if (msg == WebViewHost::WM_FOCUS_TOAST) {
+    auto* toast = reinterpret_cast<std::pair<std::wstring, std::wstring>*>(lParam);
+    if (toast) {
+      if (tray_) {
+        tray_->EnsureAdded();
+        tray_->ShowBalloon(toast->first.c_str(), toast->second.c_str());
+      }
+      delete toast;
+    }
     return 0;
   }
   if (msg == WM_FOCUS_SHELL) {

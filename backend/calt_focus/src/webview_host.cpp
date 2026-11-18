@@ -25,6 +25,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -535,6 +536,22 @@ class MsgHandler : public ICoreWebView2WebMessageReceivedEventHandler {
         if (out) {
           out << line << "\n";
         }
+      }
+      return S_OK;
+    }
+
+    // Body-care sit/stand / eye-rest → tray balloon labeled CALT Focus (not Cursor/browser).
+    // {"type":"focus_toast","title":"CALT — eye rest","body":"Look away 20s"}
+    if (msg.find("\"focus_toast\"") != std::string::npos && shell_hwnd_) {
+      std::string title, body;
+      GrabJsonQuoted(msg, "title", &title);
+      GrabJsonQuoted(msg, "body", &body);
+      if (title.empty()) title = "CALT Focus";
+      if (body.empty()) body = "Reminder";
+      auto* toast = new std::pair<std::wstring, std::wstring>(WidenUtf8(title), WidenUtf8(body));
+      if (!PostMessageW(shell_hwnd_, WebViewHost::WM_FOCUS_TOAST, 0,
+                        reinterpret_cast<LPARAM>(toast))) {
+        delete toast;
       }
       return S_OK;
     }

@@ -41,6 +41,8 @@ class WebViewHost {
 
   /** Posted from enforcer worker → UI thread (see EnforcerCmdQueue). */
   static constexpr UINT WM_ENFORCER_CMD_RESULT = WM_APP + 57;
+  /** Body-care / UI toast → tray balloon (title + body UTF-8 heap). */
+  static constexpr UINT WM_FOCUS_TOAST = WM_APP + 58;
   /** Deliver a marshaled PostWebMessageAsJson payload. Returns true if consumed. */
   static bool DeliverEnforcerCmdResult(LPARAM lParam);
   static void SetEnforcerUiHwnd(HWND hwnd);
