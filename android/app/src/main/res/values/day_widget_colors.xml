@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="day_bg">#FF0E1014</color>
+    <color name="day_surface">#FF1A1E25</color>
+    <color name="day_text">#FFF3F4F6</color>
+    <color name="day_muted">#FF8B93A1</color>
+    <color name="day_accent">#FF8FD6CC</color>
+    <color name="day_on_accent">#FF0E1014</color>
+    <color name="day_track">#FF2A2F38</color>
+</resources>

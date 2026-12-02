@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CALT Focus</string>
+    <string name="blocker_service_desc">Checks only the foreground app package name to pause selected distracting apps during Focus, Bible, and Bedtime blocks. Never reads screen text or passwords.</string>
+</resources>

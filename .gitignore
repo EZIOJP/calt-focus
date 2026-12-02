@@ -36,6 +36,7 @@ debug-*.log
 
 # Build leftovers / locks
 **/build_quitout/
+**/build_stage/
 **/*.lock
 data/productivity/behavior/enforcer_owner.lock
 # ZeppBridge local token + paths (never commit secrets)
@@ -47,3 +48,17 @@ scripts/installer/Output/
 scripts/installer/Output/
 scripts/test_fixtures/*.exe
 
+# Android / Gradle
+android/.gradle/
+android/**/.gradle/
+android/.kotlin/
+android/**/build/
+android/local.properties
+android/**/local.properties
+android/**/*.apk
+android/**/*.aab
+android/**/*.iml
+android/**/.idea/
+android/captures/
+android/*.keystore
+android/*.jks
