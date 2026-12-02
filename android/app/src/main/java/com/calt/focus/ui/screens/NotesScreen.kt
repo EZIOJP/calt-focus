@@ -162,8 +162,8 @@ private fun extColor(ext: String): Color = when (kindOf(ext)) {
 private fun folderOf(path: String): String =
     path.replace('\\', '/').substringBeforeLast('/', "").ifBlank { "Top level" }
 
-/** Recent and starred notes, kept on the phone only. */
-private object NotesPrefs {
+/** Recent and starred notes, kept on the phone only. Shared with Study Shorts overlay. */
+internal object NotesPrefs {
     private const val PREF = "calt_notes_ui"
     private fun p(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
@@ -947,7 +947,7 @@ private fun NoteReader(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReaderToolsSheet(
+internal fun ReaderToolsSheet(
     style: ReaderStyle,
     onChange: (ReaderStyle) -> Unit,
     onCopyPage: () -> Unit,
@@ -1301,7 +1301,7 @@ private fun ReaderToolsSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TopicSheet(
+internal fun TopicSheet(
     topics: List<NoteTopic>,
     currentId: String?,
     style: ReaderStyle = ReaderStyle(),
