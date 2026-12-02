@@ -1669,7 +1669,7 @@ bool ProductivityPlanUpsert(const std::string& payloadJson, int userId, std::str
       SYSTEMTIME outSt;
       FileTimeToSystemTime(&ft, &outSt);
       char buf[40];
-      snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u:%02u", outSt.wYear, outSt.wMonth,
+      snprintf(buf, sizeof(buf), "%04u-%02u-%02uT%02u:%02u:%02u", outSt.wYear, outSt.wMonth,
                outSt.wDay, outSt.wHour, outSt.wMinute, outSt.wSecond);
       endAt = buf;
     } else {
@@ -1737,7 +1737,8 @@ bool ProductivityPlanUpsert(const std::string& payloadJson, int userId, std::str
     SYSTEMTIME outSt;
     FileTimeToSystemTime(&ft, &outSt);
     char buf[40];
-    snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u:%02u", outSt.wYear, outSt.wMonth, outSt.wDay,
+    // Keep T separator so string compares match ToStoreTs / day-loop bounds.
+    snprintf(buf, sizeof(buf), "%04u-%02u-%02uT%02u:%02u:%02u", outSt.wYear, outSt.wMonth, outSt.wDay,
              outSt.wHour, outSt.wMinute, outSt.wSecond);
     endAt = buf;
   } else if (hasEnd && !endAt.empty()) {
@@ -2508,6 +2509,103 @@ int ProductivityRoutineApply(int userId, const std::string& dateYmdOrEmpty, bool
   return created;
 }
 
+int ProductivitySleepApply(int userId, const std::string& dateYmdOrEmpty, int days,
+                           const std::string& bedHm, const std::string& wakeHm) {
+  if (!gDb) return -1;
+  int bh = 0, bm = 0, wh = 0, wm = 0;
+  if (!ParseHm(bedHm, &bh, &bm) || !ParseHm(wakeHm, &wh, &wm)) return 0;
+  const int bed = bh * 60 + bm;
+  const int wake = wh * 60 + wm;
+  if (bed == wake) return 0;
+  if (days < 1) days = 1;
+  if (days > 31) days = 31;
+  ProductivityEnsurePlanner();
+
+  // Day cursor at local noon (safe against DST edges when stepping +24h).
+  SYSTEMTIME daySt;
+  GetLocalTime(&daySt);
+  daySt.wHour = 12;
+  daySt.wMinute = 0;
+  daySt.wSecond = 0;
+  daySt.wMilliseconds = 0;
+  if (dateYmdOrEmpty.size() >= 10) {
+    int y = 0, mo = 0, d = 0;
+    if (sscanf(dateYmdOrEmpty.c_str(), "%d-%d-%d", &y, &mo, &d) == 3) {
+      daySt.wYear = (WORD)y;
+      daySt.wMonth = (WORD)mo;
+      daySt.wDay = (WORD)d;
+    }
+  }
+  FILETIME cursor{};
+  if (!SystemTimeToFileTime(&daySt, &cursor)) return -1;
+
+  struct Seg {
+    int from;
+    int to;
+  };
+  std::vector<Seg> segs;
+  if (bed > wake) {
+    if (wake > 0) segs.push_back({0, wake});
+    segs.push_back({bed, 1440});
+  } else {
+    segs.push_back({bed, wake});
+  }
+
+  int created = 0;
+  bool touched = false;
+  for (int i = 0; i < days; ++i) {
+    SYSTEMTIME cur;
+    FileTimeToSystemTime(&cursor, &cur);
+    char dayBuf[40];
+    snprintf(dayBuf, sizeof(dayBuf), "%04u-%02u-%02u 00:00:00", cur.wYear, cur.wMonth, cur.wDay);
+    const std::string dayStartLocal = dayBuf;
+    const std::string dayStartUtc = ToStoreTs(dayStartLocal);
+    const std::string dayEndUtc = ToStoreTs(AddMinutesToIso(dayStartLocal, 24 * 60));
+
+    // Re-running (or changing bedtime) replaces our own scheduled sleep rows for the day only.
+    sqlite3_stmt* del = nullptr;
+    if (sqlite3_prepare_v2(gDb,
+                           "DELETE FROM planner_blocks WHERE user_id=? AND category='sleep' "
+                           "AND status='scheduled' AND start_at>=? AND start_at<?;",
+                           -1, &del, nullptr) == SQLITE_OK) {
+      sqlite3_bind_int(del, 1, userId);
+      sqlite3_bind_text(del, 2, dayStartUtc.c_str(), -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text(del, 3, dayEndUtc.c_str(), -1, SQLITE_TRANSIENT);
+      sqlite3_step(del);
+      if (sqlite3_changes(gDb) > 0) touched = true;
+      sqlite3_finalize(del);
+    }
+
+    for (const Seg& sg : segs) {
+      const int minutes = sg.to - sg.from;
+      if (minutes <= 0) continue;
+      const std::string startUtc = ToStoreTs(AddMinutesToIso(dayStartLocal, sg.from));
+      const std::string endUtc = ToStoreTs(AddMinutesToIso(dayStartLocal, sg.to));
+      if (BlockOverlaps(userId, startUtc, endUtc, 0)) continue;
+      const std::string payload =
+          std::string("{\"title\":\"Sleep\",\"category\":\"sleep\",\"start_at\":\"") +
+          JsonEscape(ToApiIso(startUtc)) + "\",\"end_at\":\"" + JsonEscape(ToApiIso(endUtc)) +
+          "\",\"planned_minutes\":" + std::to_string(minutes) +
+          ",\"remaining_minutes\":" + std::to_string(minutes) +
+          ",\"status\":\"scheduled\",\"color\":\"#6366f1\"}";
+      std::string out;
+      if (ProductivityPlanUpsert(payload, userId, &out)) {
+        ++created;
+        touched = true;
+      }
+    }
+
+    ULARGE_INTEGER u;
+    u.LowPart = cursor.dwLowDateTime;
+    u.HighPart = cursor.dwHighDateTime;
+    u.QuadPart += 24ULL * 60ULL * 60ULL * 10000000ULL;
+    cursor.dwLowDateTime = u.LowPart;
+    cursor.dwHighDateTime = u.HighPart;
+  }
+  if (touched) ProductivityBumpSeq();
+  return created;
+}
+
 std::string ProductivityPlanOverlayJson(const std::string& fromIso, const std::string& toIso,
                                         int userId) {
   if (!gDb) return "{\"sessions\":[],\"hour_slices\":[]}";
@@ -2858,6 +2956,70 @@ std::string ProductivityPlanOverlayJson(const std::string& fromIso, const std::s
 
   sessions += "]";
   return "{\"sessions\":" + sessions + ",\"hour_slices\":[]}";
+}
+
+int ProductivityPlannedNonFreeMinutesForDay(const std::string& dateYmdOrEmpty, int userId) {
+  if (!gDb) return 0;
+  ProductivityEnsurePlanner();
+  std::string day = dateYmdOrEmpty;
+  if (day.size() < 10) day = ProductivityLocalDate();
+  else day = day.substr(0, 10);
+
+  // Local wake day → UTC store bounds (same as plan.list / delete-day).
+  char nextDay[16];
+  {
+    int y = atoi(day.c_str());
+    int mo = atoi(day.c_str() + 5);
+    int d = atoi(day.c_str() + 8);
+    d += 1;
+    static const int mdays[] = {0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int dim = (mo >= 1 && mo <= 12) ? mdays[mo] : 30;
+    if (mo == 2 && ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0))) dim = 29;
+    if (d > dim) {
+      d = 1;
+      mo += 1;
+      if (mo > 12) {
+        mo = 1;
+        y += 1;
+      }
+    }
+    snprintf(nextDay, sizeof(nextDay), "%04d-%02d-%02d", y, mo, d);
+  }
+  const std::string from = ToStoreTs(day + "T00:00:00");
+  const std::string toExclusive = ToStoreTs(std::string(nextDay) + "T00:00:00");
+  if (from.empty() || toExclusive.empty()) return 0;
+
+  // Overlap: start < dayEnd AND end > dayStart. replace(space→T) so legacy
+  // "YYYY-MM-DD HH:MM:SS" end_at still compares (ASCII space < 'T' otherwise
+  // makes same-day ends sort before a T-form day start → Confirm sees 0 minutes).
+  sqlite3_stmt* st = nullptr;
+  const char* sql =
+      "SELECT planned_minutes, category FROM planner_blocks "
+      "WHERE user_id=? AND replace(start_at,' ','T') < ? AND replace(end_at,' ','T') > ? "
+      "AND IFNULL(status,'scheduled') NOT IN ('cancelled','rolled')";
+  int sum = 0;
+  if (sqlite3_prepare_v2(gDb, sql, -1, &st, nullptr) != SQLITE_OK) {
+    sql = "SELECT planned_minutes, category FROM planner_blocks "
+          "WHERE user_id=? AND start_at < ? AND end_at > ? "
+          "AND IFNULL(status,'scheduled') NOT IN ('cancelled','rolled')";
+    if (sqlite3_prepare_v2(gDb, sql, -1, &st, nullptr) != SQLITE_OK) return 0;
+  }
+  sqlite3_bind_int(st, 1, userId);
+  sqlite3_bind_text(st, 2, toExclusive.c_str(), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_text(st, 3, from.c_str(), -1, SQLITE_TRANSIENT);
+  while (sqlite3_step(st) == SQLITE_ROW) {
+    int mins = sqlite3_column_int(st, 0);
+    const char* cat = reinterpret_cast<const char*>(sqlite3_column_text(st, 1));
+    std::string c = cat ? cat : "";
+    for (auto& ch : c) ch = (char)tolower((unsigned char)ch);
+    const bool freeCat = c == "break" || c == "free" || c == "reward" || c == "leisure" ||
+                         c == "rest" || c == "downtime" || c == "food" || c == "meal" ||
+                         c == "relax" || c == "buffer" || c == "sleep" || c == "commute";
+    if (freeCat) continue;
+    if (mins > 0) sum += mins;
+  }
+  sqlite3_finalize(st);
+  return sum;
 }
 
 std::string ProductivityPlanAdherenceJson(const std::string& dayYmd, int userId) {

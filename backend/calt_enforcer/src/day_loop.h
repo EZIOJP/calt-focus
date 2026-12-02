@@ -70,6 +70,13 @@ bool DayLoopClearStudyTempKills(const std::wstring& behaviorDir);
 bool DayLoopStudyFreeOpen();
 
 /**
+ * True while a confirmed plan block mapped to "free" (lunch, meal, break, free time, relax)
+ * is running: Arm kills pause until the block ends. Bible ritual, incubation, and
+ * emergency wind-down still keep kills on; callers also check bedtime.
+ */
+bool DayLoopPlanFreeBlockOpen();
+
+/**
  * SoftLand runtime.bedtime_active (clock between bedtime_hm and wake_hm).
  * Sleep is strict: SoftLand study for Focus sites; Arm kills are not paused by free.
  * Emergency wind-down still opens limited web; it does not pause Arm here.
@@ -90,6 +97,8 @@ std::string DayLoopEmergencyWinddown(const std::wstring& behaviorDir, const std:
 bool GameSessionOpen();
 std::string GameSessionStart(const std::wstring& behaviorDir, int minutes, std::string* extraOut);
 std::string GameSessionStop(const std::wstring& behaviorDir, std::string* extraOut);
+std::string GameRulesSync(const std::wstring& behaviorDir, const std::string& payload,
+                          std::string* extraOut);
 bool PublishGameSessionMirror(const std::wstring& behaviorDir);
 
 /**

@@ -153,6 +153,13 @@ std::string ProductivityPlanListJson(const std::string& fromIso, const std::stri
 std::string ProductivityPlanGetJson(long long id, int userId = 1);
 
 /**
+ * Non-free planned minutes overlapping the local calendar day (YYYY-MM-DD).
+ * Empty date = today. Bounds are converted to UTC store form so Confirm / day-loop
+ * match planner_blocks after plan.upsert.
+ */
+int ProductivityPlannedNonFreeMinutesForDay(const std::string& dateYmdOrEmpty, int userId = 1);
+
+/**
  * Create (no id) or update (id set). Payload fields mirror Focus plannerClient.
  * On success writes block JSON into *outBlockJson and bumps gateway_seq.
  */
@@ -187,6 +194,17 @@ bool ProductivityPlanRollForward(long long id, int userId, const std::string& ne
                                  std::string* outRolledJson, std::string* outNewJson);
 /** Apply enabled routines for local date YYYY-MM-DD (empty = today). Returns created count. */
 int ProductivityRoutineApply(int userId, const std::string& dateYmdOrEmpty, bool skipOverlaps);
+
+/**
+ * Paint the sleep window (bedtime_hm -> wake_hm) onto the calendar as category "sleep" blocks,
+ * for `days` local days starting at YYYY-MM-DD (empty = today). Overnight sleep is split at
+ * midnight (00:00 -> wake, bed -> 24:00) so day/week grids need no cross-day handling.
+ * Replaces only this module's own *scheduled* sleep rows for those days; never touches other
+ * blocks, and skips a segment that would overlap one. Sleep is excluded from planned minutes
+ * (IsFreeCategory). Returns created count, 0 when bed/wake are unset, -1 on store error.
+ */
+int ProductivitySleepApply(int userId, const std::string& dateYmdOrEmpty, int days,
+                           const std::string& bedHm, const std::string& wakeHm);
 
 /** Overlay sessions from tracked_sessions for Focus (no Study API). */
 std::string ProductivityPlanOverlayJson(const std::string& fromIso, const std::string& toIso,

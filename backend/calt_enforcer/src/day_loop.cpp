@@ -257,35 +257,10 @@ std::string ReadFileUtf8(const std::wstring& path) {
   return out;
 }
 
-bool IsFreeCategory(const std::string& cat) {
-  std::string c = cat;
-  for (auto& ch : c) ch = (char)tolower((unsigned char)ch);
-  return c == "break" || c == "free" || c == "reward" || c == "leisure" || c == "rest" ||
-         c == "downtime" || c == "food" || c == "sleep" || c == "commute";
-}
-
 int PlannedMinutesToday(int userId) {
-  if (!gDb) return 0;
-  const std::string day = LocalDate();
-  const std::string from = day + "T00:00:00";
-  const std::string to = day + "T23:59:59";
-  sqlite3_stmt* st = nullptr;
-  const char* sql =
-      "SELECT planned_minutes, category FROM planner_blocks "
-      "WHERE user_id=? AND start_at<=? AND end_at>=? AND status NOT IN ('cancelled','rolled')";
-  int sum = 0;
-  if (sqlite3_prepare_v2(gDb, sql, -1, &st, nullptr) != SQLITE_OK) return 0;
-  sqlite3_bind_int(st, 1, userId);
-  sqlite3_bind_text(st, 2, to.c_str(), -1, SQLITE_TRANSIENT);
-  sqlite3_bind_text(st, 3, from.c_str(), -1, SQLITE_TRANSIENT);
-  while (sqlite3_step(st) == SQLITE_ROW) {
-    int mins = sqlite3_column_int(st, 0);
-    const char* cat = reinterpret_cast<const char*>(sqlite3_column_text(st, 1));
-    if (cat && IsFreeCategory(cat)) continue;
-    if (mins > 0) sum += mins;
-  }
-  sqlite3_finalize(st);
-  return sum;
+  // UTC-store bounds via productivity_store — naive local T00:00 strings miss
+  // plan.upsert rows and leave Confirm stuck on "needs a plan block".
+  return ProductivityPlannedNonFreeMinutesForDay("", userId);
 }
 
 int TrackedProductiveMinutes(const std::wstring& behaviorDir) {
@@ -612,12 +587,17 @@ std::string DayLoopConfirmPlan(const std::wstring& behaviorDir, std::string* ext
   return "";
 }
 
+namespace {
+int PreStudyGameCapMinutes(const std::string& docJson);
+int PreStudyGameUsedToday(const std::string& docJson, const std::string& today);
+}  // namespace
+
 std::string DayLoopSnapshotObjectJson(const std::wstring& behaviorDir) {
   DayLoopEnsureSchema();
   ProductivitySoftland s;
   if (!ProductivityLoadSoftland(s)) return {};
   const std::string today = LocalDate();
-  int planned = PlannedMinutesToday(1);
+  int planned = ProductivityPlannedNonFreeMinutesForDay(today, 1);
   int tracked = TrackedProductiveMinutes(behaviorDir);
   int total = 0, done = 0;
   TaskCounts(today, 1, &total, &done);
@@ -660,6 +640,10 @@ std::string DayLoopSnapshotObjectJson(const std::wstring& behaviorDir) {
   std::string gameJs =
       gameActive && !gameUntil.empty() ? ("\"" + JsonEscape(gameUntil) + "\"") : "null";
 
+  const int preCap = PreStudyGameCapMinutes(s.document_json);
+  const int preUsed = PreStudyGameUsedToday(s.document_json, today);
+  const int preRem = preCap > preUsed ? (preCap - preUsed) : 0;
+
   return std::string("{") + "\"date\":\"" + today + "\",\"planned_minutes\":" +
          std::to_string(planned) + ",\"tracked_productive_minutes\":" + std::to_string(tracked) +
          ",\"threshold_minutes\":" + std::to_string(need) + ",\"tasks_total\":" +
@@ -672,6 +656,9 @@ std::string DayLoopSnapshotObjectJson(const std::wstring& behaviorDir) {
          ",\"bedtime_active\":" + (bedtimeActive ? "true" : "false") +
          ",\"emergency_until\":" + emJs + ",\"game_session_active\":" +
          (gameActive ? "true" : "false") + ",\"game_session_until\":" + gameJs +
+         ",\"pre_study_game_cap_min\":" + std::to_string(preCap) +
+         ",\"pre_study_game_used_min\":" + std::to_string(preUsed) +
+         ",\"pre_study_game_remaining_min\":" + std::to_string(preRem) +
          ",\"bible_done\":" + (bibleDone ? "true" : "false") +
          ",\"bible_afternoon_done\":" + (aftDone ? "true" : "false") +
          ",\"bible_evening_done\":" + (eveDone ? "true" : "false") +
@@ -828,6 +815,45 @@ bool DayLoopStudyFreeOpen() {
   if (granted != today) return false;
   if (BibleRitualPending(s.document_json, today)) return false;
   return IsoStillActive(s.free_until, now);
+}
+
+bool DayLoopPlanFreeBlockOpen() {
+  ProductivitySoftland s;
+  if (!ProductivityLoadSoftland(s)) return false;
+  const std::string now = IsoLocalNow();
+  const std::string today = LocalDate();
+  if (!DayLoopPlanConfirmedToday(s.document_json)) return false;
+  if (IsoStillActive(s.incubation_until, now)) return false;
+  std::string emergency;
+  JsonGetString(s.document_json, "emergency_until", &emergency);
+  if (IsoStillActive(emergency, now)) return false;
+  if (BibleRitualPending(s.document_json, today)) return false;
+
+  // runtime.plan_block is written by ApplyActivePlanToSoftland: {"id":..,"mode":..,"until":..}
+  const size_t key = s.document_json.find("\"plan_block\"");
+  if (key == std::string::npos) return false;
+  const size_t colon = s.document_json.find(':', key);
+  if (colon == std::string::npos) return false;
+  size_t i = colon + 1;
+  while (i < s.document_json.size() && isspace((unsigned char)s.document_json[i])) ++i;
+  if (i >= s.document_json.size() || s.document_json[i] != '{') return false;
+  size_t j = i;
+  bool inStr = false;
+  for (; j < s.document_json.size(); ++j) {
+    const char c = s.document_json[j];
+    if (inStr) {
+      if (c == '\\') ++j;
+      else if (c == '"') inStr = false;
+      continue;
+    }
+    if (c == '"') inStr = true;
+    else if (c == '}') break;
+  }
+  const std::string block = s.document_json.substr(i, j - i + 1);
+  std::string mode, until;
+  JsonGetString(block, "mode", &mode);
+  JsonGetString(block, "until", &until);
+  return mode == "free" && IsoStillActive(until, now);
 }
 
 bool DayLoopBedtimeActive() {
@@ -987,21 +1013,65 @@ std::string DayLoopEmergencyWinddown(const std::wstring& behaviorDir, const std:
   return SaveSoftland(s, behaviorDir);
 }
 
+namespace {
+
+int PreStudyGameCapMinutes(const std::string& docJson) {
+  int cap = 45;  // Default controlled pre-study gaming cap (minutes/day after Plan is committed)
+  JsonGetInt(docJson, "pre_study_game_cap_min", &cap);
+  if (cap < 0) cap = 0;
+  if (cap > 90) cap = 90;
+  return cap;
+}
+
+int PreStudyGameUsedToday(const std::string& docJson, const std::string& today) {
+  std::string d;
+  JsonGetString(docJson, "pre_study_game_date", &d);
+  if (d != today) return 0;
+  int used = 0;
+  JsonGetInt(docJson, "pre_study_game_used_min", &used);
+  return used < 0 ? 0 : used;
+}
+
+void SetRuntimeInt(ProductivitySoftland& s, const char* key, int val) {
+  if (!ProductivityReplaceJsonValue(s.document_json, key, std::to_string(val))) {
+    size_t rt = s.document_json.find("\"runtime\"");
+    if (rt != std::string::npos) {
+      size_t ob = s.document_json.find('{', rt);
+      if (ob != std::string::npos) {
+        std::string ins = std::string("\"") + key + "\":" + std::to_string(val) + ",";
+        s.document_json.insert(ob + 1, ins);
+      }
+    }
+  }
+}
+
+}  // namespace
+
 bool PublishGameSessionMirror(const std::wstring& behaviorDir) {
   if (behaviorDir.empty()) return false;
   ProductivitySoftland s;
   if (!ProductivityLoadSoftland(s)) return false;
   const std::string now = IsoLocalNow();
+  const std::string today = LocalDate();
   std::string until;
   JsonGetString(s.document_json, "game_session_until", &until);
   const bool active = IsoStillActive(until, now);
   if (!active) until.clear();
   std::string started;
   JsonGetString(s.document_json, "game_session_started_at", &started);
+  const bool planConfirmed =
+      GoalsDoneToday(s.document_json, "plan_confirmed", "plan_confirmed_for_date", today);
+  const int preCap = PreStudyGameCapMinutes(s.document_json);
+  const int preUsed = PreStudyGameUsedToday(s.document_json, today);
+  const int preRem = preCap > preUsed ? (preCap - preUsed) : 0;
   std::string body = std::string("{\"active\":") + (active ? "true" : "false") +
                      ",\"until\":" + (until.empty() ? "null" : ("\"" + JsonEscape(until) + "\"")) +
                      ",\"started_at\":" +
                      (started.empty() || !active ? "null" : ("\"" + JsonEscape(started) + "\"")) +
+                     ",\"plan_confirmed_today\":" + (planConfirmed ? "true" : "false") +
+                     ",\"pre_study_game_cap_min\":" + std::to_string(preCap) +
+                     ",\"pre_study_game_used_min\":" + std::to_string(preUsed) +
+                     ",\"pre_study_game_remaining_min\":" + std::to_string(preRem) +
                      ",\"updated_at\":\"" + JsonEscape(now) + "\"}";
   return WriteBehaviorMirrorFile(behaviorDir, L"game_session.json", body);
 }
@@ -1016,11 +1086,37 @@ bool GameSessionOpen() {
 
 std::string GameSessionStart(const std::wstring& behaviorDir, int minutes, std::string* extraOut) {
   if (DayLoopBedtimeActive()) return "bedtime_active";
-  if (!(DayLoopStudyFreeOpen() || ProductivityFreeDayOpen())) return "need_free_time";
-  if (minutes < 15) minutes = 15;
-  if (minutes > 180) minutes = 180;
   ProductivitySoftland s;
   if (!ProductivityLoadSoftland(s)) return "store_load_failed";
+
+  const std::string today = LocalDate();
+  const bool earnedFree = DayLoopStudyFreeOpen() || ProductivityFreeDayOpen();
+  bool usedPreStudyPass = false;
+  int preRemAfter = 0;
+
+  if (!earnedFree) {
+    // Controlled pre-study gaming: user MUST commit today's Plan first, then
+    // gets a strictly capped daily warm-up gaming budget (default 45 min/day).
+    const bool planConfirmed =
+        GoalsDoneToday(s.document_json, "plan_confirmed", "plan_confirmed_for_date", today);
+    if (!planConfirmed) return "plan_required";
+
+    const int preCap = PreStudyGameCapMinutes(s.document_json);
+    const int preUsed = PreStudyGameUsedToday(s.document_json, today);
+    const int preRem = preCap > preUsed ? (preCap - preUsed) : 0;
+    if (preRem <= 0) return "pre_study_game_exhausted";
+
+    if (minutes < 10) minutes = 10;
+    if (minutes > preRem) minutes = preRem;
+    usedPreStudyPass = true;
+    preRemAfter = preRem - minutes;
+    SetRuntimeString(s, "pre_study_game_date", today, false);
+    SetRuntimeInt(s, "pre_study_game_used_min", preUsed + minutes);
+  } else {
+    if (minutes < 15) minutes = 15;
+    if (minutes > 180) minutes = 180;
+  }
+
   const std::string now = IsoLocalNow();
   const std::string until = AddMinutesLocalIso(minutes);
   // SoftLand free covers sites; game_session_until marks tracker/Arm nap window.
@@ -1036,7 +1132,9 @@ std::string GameSessionStart(const std::wstring& behaviorDir, int minutes, std::
   PublishDayLoopMirror(behaviorDir);
   if (extraOut) {
     *extraOut = ",\"game_session\":{\"active\":true,\"until\":\"" + JsonEscape(until) +
-                "\",\"minutes\":" + std::to_string(minutes) + "}";
+                "\",\"minutes\":" + std::to_string(minutes) +
+                ",\"pre_study_pass\":" + (usedPreStudyPass ? "true" : "false") +
+                ",\"pre_study_remaining_min\":" + std::to_string(preRemAfter) + "}";
   }
   return "";
 }
@@ -1052,6 +1150,51 @@ std::string GameSessionStop(const std::wstring& behaviorDir, std::string* extraO
   PublishGameSessionMirror(behaviorDir);
   PublishDayLoopMirror(behaviorDir);
   if (extraOut) *extraOut = ",\"game_session\":{\"active\":false,\"until\":null}";
+  return "";
+}
+
+std::string GameRulesSync(const std::wstring& behaviorDir, const std::string& payload,
+                          std::string* extraOut) {
+  ProductivitySoftland s;
+  if (!ProductivityLoadSoftland(s)) return "store_load_failed";
+  const std::string today = LocalDate();
+  bool changed = false;
+
+  int cap = -1;
+  if (JsonGetInt(payload, "pre_study_game_cap_min", &cap)) {
+    if (cap < 0) cap = 0;
+    if (cap > 90) cap = 90;
+    if (cap != PreStudyGameCapMinutes(s.document_json)) {
+      SetRuntimeInt(s, "pre_study_game_cap_min", cap);
+      changed = true;
+    }
+  }
+
+  std::string incDate;
+  int incUsed = -1;
+  if (JsonGetString(payload, "date", &incDate) && incDate == today &&
+      JsonGetInt(payload, "pre_study_game_used_min", &incUsed) && incUsed >= 0) {
+    const int curUsed = PreStudyGameUsedToday(s.document_json, today);
+    if (incUsed > curUsed) {
+      SetRuntimeString(s, "pre_study_game_date", today, false);
+      SetRuntimeInt(s, "pre_study_game_used_min", incUsed);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    std::string err = SaveSoftland(s, behaviorDir);
+    if (!err.empty()) return err;
+    PublishGameSessionMirror(behaviorDir);
+    PublishDayLoopMirror(behaviorDir);
+  }
+  const int finalCap = PreStudyGameCapMinutes(s.document_json);
+  const int finalUsed = PreStudyGameUsedToday(s.document_json, today);
+  if (extraOut) {
+    *extraOut = ",\"pre_study_game_cap_min\":" + std::to_string(finalCap) +
+                ",\"pre_study_game_used_min\":" + std::to_string(finalUsed) +
+                ",\"changed\":" + (changed ? "true" : "false");
+  }
   return "";
 }
 

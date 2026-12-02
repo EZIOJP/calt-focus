@@ -1,19 +1,13 @@
 #!/usr/bin/env python3
 """
-Focus wearables ingest hub — Amazfit / CALT Sync (:8765).
+Focus phone hub (:8767, HTTPS :8768) — serves Focus status, plans, Bible,
+notes, NutriNode, todos, and ZeppBridge-pulled life mirrors to the Android app.
 
-Permanent sidecar (design lock): phone Zepp mini-program POSTs here.
-Watch RTOS C++ cannot talk to calt_enforcer C++ — BLE → phone JS → HTTP only.
-
-CALT Sync is the only health ingest. Google Fit, Health Connect, and bridge
-exports are refused.
-
-  python scripts/run/wearables_hub.py
-  scripts\\run\\start_wearables_hub.bat
+Watch health data comes solely from scripts/run/pull_zeppbridge.py.
 
 Env:
-  TRACKER_HUB_PORT   default 8765
-  TRACKER_HUB_HOST   default 0.0.0.0
+  TRACKER_HUB_PORT      default 8765 (start_phone_hub.bat sets 8767)
+  TRACKER_HUB_HOST      default 0.0.0.0
   WEARABLES_INGEST_KEY  default calt-local-wearables
 """
 from __future__ import annotations
@@ -23,8 +17,10 @@ import os
 import secrets
 import socket
 import ssl
+import subprocess
 import sys
 import threading
+import base64
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,40 +34,33 @@ if not BEHAVIOR.is_dir():
     BEHAVIOR = REPO / "data" / "behavior"
 
 DAYS_DIR = BEHAVIOR / "wearable_days"
-RAW_DIR = BEHAVIOR / "wearable_raw"
 LIFE_DAYS_DIR = BEHAVIOR / "life_days"
 SYNC_PATH = BEHAVIOR / "wearables_last_sync.json"
 TODAY_MIRROR = BEHAVIOR / "wearable_day.json"
-PING_PATH = BEHAVIOR / "wearables_ping.json"
 LIFE_TODAY = BEHAVIOR / "life_today.json"
-SLEEP_WINDOWS = BEHAVIOR / "sleep_windows.json"
 PLAN_BLOCKS = BEHAVIOR / "plan_blocks.json"
-
-_HUB_VERSION = "1.1.0-focus"
-_WATCH_SOURCES = frozenset(
-    {
-        "mini_program",
-        "calt_sync",
-        "amazfit_calt_sync",
-        "calt_zepp",
-        "calt_zepp_raw",
-        "zepp",
-        "amazfit",
-    }
+ASSISTANT_TODOS = BEHAVIOR / "assistant_todos.json"
+NOTES_ROOT = Path(
+    os.environ.get(
+        "CALT_NOTES_DIR",
+        r"C:\Users\Lenovo\Desktop\Cognitive-Aware Learning Tutor\data\notes",
+    )
 )
+NOTE_EXTS = {
+    ".md", ".markdown", ".mmd", ".mermaid", ".pdf", ".txt", ".docx", ".pptx", ".ipynb",
+    ".html", ".htm", ".csv", ".tsv", ".json", ".yaml", ".yml", ".xml",
+    ".py", ".js", ".ts", ".tsx", ".kt", ".java", ".cpp", ".c", ".h", ".sql", ".sh", ".ps1",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif",
+}
+BINARY_NOTE_EXTS = {"pdf", "docx", "pptx", "png", "jpg", "jpeg", "webp", "gif"}
+
+_HUB_VERSION = "1.4.0-day-blocks"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from wearables_coerce import coerce_ingest_body, foreign_health_source, inventory_categories
+    import focus_phone_bridge as phone_bridge
 except ImportError:  # pragma: no cover
-    def coerce_ingest_body(raw: dict[str, Any]) -> dict[str, Any]:
-        return dict(raw) if isinstance(raw, dict) else {}
-
-    def foreign_health_source(raw: dict[str, Any] | None) -> str | None:
-        return None
-
-    def inventory_categories(payload: dict[str, Any] | None) -> dict[str, Any]:
-        return {"present": [], "count": 0, "details": {}, "capabilities": None}
+    phone_bridge = None  # type: ignore
 
 try:
     from nutrition_focus import handle_nutrition
@@ -126,93 +115,6 @@ def _write_json(path: Path, data: Any) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
-
-
-def _notify_pc(title: str, body: str) -> None:
-    """Windows tray balloon so a watch ping is visible on the PC without FE open."""
-
-    def _run() -> None:
-        try:
-            import subprocess
-
-            t = (title or "CALT Sync").replace("'", "''")[:60]
-            b = (body or "ping").replace("'", "''")[:140]
-            ps = (
-                "Add-Type -AssemblyName System.Windows.Forms; "
-                "Add-Type -AssemblyName System.Drawing; "
-                "$n = New-Object System.Windows.Forms.NotifyIcon; "
-                "$n.Icon = [System.Drawing.SystemIcons]::Information; "
-                f"$n.BalloonTipTitle = '{t}'; "
-                f"$n.BalloonTipText = '{b}'; "
-                "$n.Visible = $true; "
-                "$n.ShowBalloonTip(5000); "
-                "Start-Sleep -Seconds 6; "
-                "$n.Dispose()"
-            )
-            flags = 0
-            if sys.platform == "win32":
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            subprocess.Popen(
-                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
-                creationflags=flags,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except Exception as exc:  # pragma: no cover
-            print(f"  toast failed: {exc}", flush=True)
-
-    threading.Thread(target=_run, name="calt-toast", daemon=True).start()
-
-
-def record_ping(
-    *,
-    source: str = "watch",
-    message: str = "Watch ping",
-    extra: dict[str, Any] | None = None,
-    toast: bool = True,
-) -> dict[str, Any]:
-    at = _now_iso()
-    payload: dict[str, Any] = {
-        "ok": True,
-        "at": at,
-        "id": secrets.token_hex(8),
-        "source": str(source or "watch")[:64],
-        "message": str(message or "Watch ping")[:160],
-    }
-    if isinstance(extra, dict):
-        for k, v in extra.items():
-            if k in payload:
-                continue
-            payload[k] = v
-    _write_json(PING_PATH, payload)
-    sync = _read_json(SYNC_PATH)
-    sync["last_ping_at"] = at
-    sync["last_ping_id"] = payload["id"]
-    sync["last_ping_source"] = payload["source"]
-    sync["last_ping_message"] = payload["message"]
-    sync["updated_at"] = at
-    _write_json(SYNC_PATH, sync)
-    if toast:
-        _notify_pc("CALT Sync", f"{payload['message']} · {payload['source']}")
-    return payload
-
-
-def _save_raw_dump(day: str, body: dict[str, Any], kind: str = "raw") -> Path:
-    RAW_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%H%M%S")
-    path = RAW_DIR / f"{day}_{stamp}_{kind}.json"
-    _write_json(
-        path,
-        {
-            "received_at": _now_iso(),
-            "kind": kind,
-            "local_date": day,
-            "body": body,
-        },
-    )
-    latest = RAW_DIR / f"{day}_latest.json"
-    _write_json(latest, {"received_at": _now_iso(), "kind": kind, "path": str(path), "body": body})
-    return path
 
 
 def _lan_ips() -> list[str]:
@@ -550,6 +452,15 @@ def _save_life(day: str, life: dict[str, Any]) -> None:
 
 
 def load_life(day: str) -> dict[str, Any]:
+    life = _load_life_base(day)
+    phone = _read_json(BEHAVIOR / "phone_days" / f"{day}.json")
+    if phone:
+        life = {**life, "phone": phone}
+        life.pop("empty", None)
+    return life
+
+
+def _load_life_base(day: str) -> dict[str, Any]:
     path = LIFE_DAYS_DIR / f"{day}.json"
     life = _read_json(path)
     if life:
@@ -565,6 +476,360 @@ def load_life(day: str) -> dict[str, Any]:
         if mirror:
             return wearable_to_life(day, mirror, mirror.get("payload") if isinstance(mirror.get("payload"), dict) else {})
     return {"date": day, "empty": True}
+
+
+def _note_rel_ok(rel: str) -> str | None:
+    raw = (rel or "").replace("\\", "/").lstrip("/")
+    if not raw or raw.startswith("rules/") or any(part == ".." for part in raw.split("/")):
+        return None
+    return raw
+
+
+def _note_under_root(rel: str) -> Path | None:
+    raw = _note_rel_ok(rel)
+    if raw is None:
+        return None
+    root = NOTES_ROOT.resolve()
+    path = (NOTES_ROOT / raw).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return None
+    if path.suffix.lower() not in NOTE_EXTS or not path.is_file():
+        return None
+    return path
+
+
+def _note_target_path(rel: str) -> Path | None:
+    """Resolve a writable path under NOTES_ROOT (may not exist yet)."""
+    raw = _note_rel_ok(rel)
+    if raw is None:
+        return None
+    root = NOTES_ROOT.resolve()
+    path = (NOTES_ROOT / raw).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return None
+    if path.suffix.lower() not in NOTE_EXTS:
+        return None
+    # Keep phone uploads inside phone_imports/ (or existing files anywhere under root).
+    if not path.is_file():
+        parts = Path(raw).parts
+        if not parts or parts[0] != "phone_imports":
+            return None
+    return path
+
+
+def note_write(rel: str, *, text: str | None = None, b64: str | None = None) -> dict[str, Any]:
+    path = _note_target_path(rel)
+    if path is None:
+        return {"ok": False, "detail": "invalid path (use phone_imports/… under notes)"}
+    if text is None and not b64:
+        return {"ok": False, "detail": "missing text or base64"}
+    try:
+        if b64:
+            raw = base64.b64decode(b64, validate=False)
+        else:
+            raw = (text or "").encode("utf-8")
+        if len(raw) > 15_000_000:
+            return {"ok": False, "detail": "file too large (max 15 MB)"}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+        return {
+            "ok": True,
+            "path": path.relative_to(NOTES_ROOT.resolve()).as_posix(),
+            "bytes": len(raw),
+        }
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": f"write failed: {e}"}
+
+
+def note_delete(rel: str) -> dict[str, Any]:
+    path = _note_under_root(rel)
+    if path is None:
+        return {"ok": False, "detail": "note not found"}
+    # Only allow deleting phone-imported files from the phone (safety).
+    rel_posix = path.relative_to(NOTES_ROOT.resolve()).as_posix()
+    if not rel_posix.startswith("phone_imports/"):
+        return {"ok": False, "detail": "only phone_imports/ can be deleted remotely"}
+    try:
+        path.unlink(missing_ok=True)
+        return {"ok": True, "path": rel_posix, "deleted": True}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": f"delete failed: {e}"}
+
+
+def note_tree() -> list[dict[str, str]]:
+    if not NOTES_ROOT.is_dir():
+        return []
+    out: list[dict[str, str]] = []
+    for path in NOTES_ROOT.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in NOTE_EXTS:
+            continue
+        rel = path.relative_to(NOTES_ROOT).as_posix()
+        if rel.startswith("rules/"):
+            continue
+        out.append({"path": rel, "ext": path.suffix.lower().lstrip("."), "name": path.name})
+    out.sort(key=lambda row: row["path"])
+    return out
+
+
+def note_file_payload(rel: str) -> dict[str, Any] | None:
+    path = _note_under_root(rel)
+    if path is None:
+        return None
+    ext = path.suffix.lower().lstrip(".")
+    if ext in BINARY_NOTE_EXTS:
+        raw = path.read_bytes()
+        if len(raw) > 15_000_000:
+            return {"ok": False, "detail": "file too large (max 15 MB)"}
+        return {
+            "ok": True,
+            "path": path.relative_to(NOTES_ROOT).as_posix(),
+            "ext": ext,
+            "base64": base64.b64encode(raw).decode("ascii"),
+        }
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return {
+        "ok": True,
+        "path": path.relative_to(NOTES_ROOT).as_posix(),
+        "ext": ext,
+        "text": text[:400_000],
+    }
+
+
+# Whitelisted PC actions the phone may trigger over Tailscale. Nothing else can run.
+PC_ACTIONS: dict[str, str] = {
+    "open_desktop": "run_calt_desktop.bat",
+}
+DESKTOP_EXE = "calt_focus.exe"
+
+
+def _desktop_running() -> bool:
+    try:
+        out = subprocess.run(
+            ["tasklist", "/FI", f"IMAGENAME eq {DESKTOP_EXE}", "/NH"],
+            capture_output=True, text=True, timeout=5,
+        ).stdout
+        return DESKTOP_EXE.lower() in out.lower()
+    except Exception:
+        return False
+
+
+def _pc_launch(action: str) -> tuple[int, dict[str, Any]]:
+    script_name = PC_ACTIONS.get(action)
+    if script_name is None:
+        return 400, {"ok": False, "detail": f"unknown action: {action or 'none'}"}
+    if action == "open_desktop" and _desktop_running():
+        return 200, {"ok": True, "status": "already_running", "detail": "CALT Focus is already open on the PC"}
+    script = Path(__file__).resolve().parent / script_name
+    if not script.is_file():
+        return 500, {"ok": False, "detail": f"missing {script_name}"}
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    try:
+        subprocess.Popen(["cmd", "/c", str(script)], cwd=str(script.parent), creationflags=flags, close_fds=True)
+    except OSError as e:
+        return 500, {"ok": False, "detail": f"could not start: {e}"}
+    return 200, {"ok": True, "status": "starting", "detail": "Starting CALT Focus on the PC"}
+
+
+# Whitelisted media / volume / power controls over Tailscale (key-protected).
+_VK_CODES: dict[str, tuple[int, int, str]] = {
+    "vol_up": (0xAF, 2, "Volume up"),
+    "vol_down": (0xAE, 2, "Volume down"),
+    "vol_mute": (0xAD, 1, "Toggled PC mute"),
+    "media_play_pause": (0xB3, 1, "Toggled play / pause"),
+    "media_next": (0xB0, 1, "Next track"),
+    "media_prev": (0xB1, 1, "Previous track"),
+}
+
+
+def _pc_control(action: str) -> tuple[int, dict[str, Any]]:
+    import ctypes
+    if action == "lock":
+        try:
+            ok = bool(ctypes.windll.user32.LockWorkStation())
+            return (200, {"ok": True, "detail": "PC locked"}) if ok else (500, {"ok": False, "detail": "LockWorkStation returned false"})
+        except Exception as e:
+            return 500, {"ok": False, "detail": f"Lock failed: {e}"}
+    if action == "sleep":
+        try:
+            # Run sleep on a short background thread so the HTTP 200 reaches the phone first.
+            def _do_sleep() -> None:
+                import time
+                time.sleep(0.4)
+                ctypes.windll.powrprof.SetSuspendState(0, 1, 0)
+            threading.Thread(target=_do_sleep, daemon=True).start()
+            return 200, {"ok": True, "detail": "Putting PC to sleep"}
+        except Exception as e:
+            return 500, {"ok": False, "detail": f"Sleep failed: {e}"}
+    if action in ("power_off", "power_off_cancel"):
+        # 30 second delay so a stray tap can be cancelled from the phone widget.
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        args = (
+            ["shutdown", "/s", "/t", "30", "/c", "Shutdown requested from CALT phone"]
+            if action == "power_off"
+            else ["shutdown", "/a"]
+        )
+        try:
+            res = subprocess.run(args, capture_output=True, timeout=10, creationflags=flags)
+            if action == "power_off_cancel" and res.returncode == 1116:
+                # 1116 = no shutdown in progress (already ran or never started).
+                return 200, {"ok": True, "detail": "No shutdown was pending"}
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
+                return 500, {"ok": False, "detail": f"shutdown failed: {detail or res.returncode}"}
+            label = "Shutting down in 30s" if action == "power_off" else "Shutdown cancelled"
+            return 200, {"ok": True, "detail": label}
+        except Exception as e:
+            return 500, {"ok": False, "detail": f"Power command failed: {e}"}
+    spec = _VK_CODES.get(action)
+    if spec is not None:
+        vk, repeats, label = spec
+        try:
+            user32 = ctypes.windll.user32
+            KEYEVENTF_KEYUP = 0x0002
+            for _ in range(repeats):
+                user32.keybd_event(vk, 0, 0, 0)
+                user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+            return 200, {"ok": True, "detail": label}
+        except Exception as e:
+            return 500, {"ok": False, "detail": f"Control failed: {e}"}
+    return 400, {"ok": False, "detail": f"unknown control: {action or 'none'}"}
+
+
+def _pc_clipboard_get() -> tuple[int, dict[str, Any]]:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw -ErrorAction SilentlyContinue"],
+            capture_output=True, timeout=5, creationflags=flags,
+        )
+        text = res.stdout.decode("utf-8", errors="replace").rstrip("\r\n")
+        return 200, {"ok": True, "text": text[:50_000]}
+    except Exception as e:
+        return 500, {"ok": False, "detail": f"Clipboard read failed: {e}"}
+
+
+def _pc_clipboard_set(text: str) -> tuple[int, dict[str, Any]]:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    clean = text[:50_000]
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "[Console]::InputEncoding = [Text.Encoding]::UTF8; $s = [Console]::In.ReadToEnd(); Set-Clipboard -Value $s"],
+            input=clean.encode("utf-8"), capture_output=True, timeout=5, creationflags=flags, check=True,
+        )
+        return 200, {"ok": True, "chars": len(clean), "detail": f"Copied {len(clean)} chars to PC clipboard"}
+    except Exception as e:
+        return 500, {"ok": False, "detail": f"Clipboard write failed: {e}"}
+
+
+def _pc_clipboard_set_image(image_b64: str, mime: str = "image/png") -> tuple[int, dict[str, Any]]:
+    """Decodes a base64 image and places it on the Windows clipboard as a bitmap (Ctrl+V ready)."""
+    import base64
+    import tempfile
+
+    b64 = image_b64.strip()
+    if b64.startswith("data:") and "," in b64:
+        b64 = b64.split(",", 1)[1]
+    try:
+        raw = base64.b64decode(b64, validate=False)
+    except Exception as e:
+        return 400, {"ok": False, "detail": f"Invalid base64 image: {e}"}
+    if not raw or len(raw) > 12_000_000:
+        return 400, {"ok": False, "detail": "Image is empty or exceeds 12 MB limit"}
+
+    ext = ".jpg" if "jpeg" in mime.lower() or "jpg" in mime.lower() else ".png"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix="calt_clip_", suffix=ext, delete=False) as tf:
+            tf.write(raw)
+            tmp_path = tf.name
+        env = dict(os.environ)
+        env["CALT_CLIP_IMG"] = tmp_path
+        ps = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "Add-Type -AssemblyName System.Drawing; "
+            "$img = [System.Drawing.Image]::FromFile($env:CALT_CLIP_IMG); "
+            "$bmp = New-Object System.Drawing.Bitmap($img); "
+            "$img.Dispose(); "
+            "[System.Windows.Forms.Clipboard]::SetImage($bmp); "
+            "$bmp.Dispose()"
+        )
+        res = subprocess.run(
+            ["powershell", "-STA", "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, timeout=12, creationflags=flags, env=env,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or b"").decode("utf-8", errors="replace").strip()
+            return 500, {"ok": False, "detail": f"Image clipboard failed: {err[:160] or res.returncode}"}
+        kb = max(1, len(raw) // 1024)
+        return 200, {"ok": True, "bytes": len(raw), "detail": f"Image copied to PC clipboard ({kb} KB · Ctrl+V ready)"}
+    except Exception as e:
+        return 500, {"ok": False, "detail": f"Image clipboard failed: {e}"}
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+_PLAN_GEMINI_LOCK = threading.Lock()
+
+# Encrypted envelopes uploaded by the phone (CALT-BK-1). The PC only stores and decrypts them
+# with the passphrase it keeps via Windows DPAPI; it never sees plaintext over the wire.
+BACKUP_DIR = BEHAVIOR / "backup"
+BACKUP_FILE_NAMES = frozenset({"calt-focus-backup.enc", "calt-focus-rules.enc"})
+BACKUP_MAX_BYTES = 8_000_000
+_BACKUP_LOCK = threading.Lock()
+
+
+def _after_backup_write(name: str) -> None:
+    """Runs in a background thread after the phone uploads. Errors are logged, never raised."""
+    try:
+        import gdrive_sync as gs  # same folder; needs requests + cryptography (already installed)
+
+        passphrase = gs.load_passphrase(None)
+        if not passphrase:
+            sys.stderr.write(f"[backup] {name} stored; no PC passphrase yet (run gdrive_sync --save-passphrase)\n")
+            return
+        with _BACKUP_LOCK:
+            if name == "calt-focus-backup.enc":
+                gs.restore_phone_local(passphrase)
+            elif name == "calt-focus-rules.enc":
+                gs.sync_rules_local(passphrase)
+    except Exception as exc:
+        sys.stderr.write(f"[backup] {name} post-processing failed: {type(exc).__name__}: {exc}\n")
+
+
+def _plan_advisor() -> Any:
+    """Lazy import so the hub still starts if the advisor (or its deps) is broken."""
+    try:
+        import plan_gemini_advisor as adv
+
+        return adv
+    except Exception as exc:
+        sys.stderr.write(f"[plan_gemini] import failed: {type(exc).__name__}\n")
+        return None
+
+
+def _plan_gemini_allowed(handler: BaseHTTPRequestHandler) -> bool:
+    """The advisor spends API quota and reads goals: this PC only, plus the ingest key."""
+    host = str(handler.client_address[0]) if handler.client_address else ""
+    if host not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        handler._json(403, {"ok": False, "detail": "plan advisor is local to this PC"})  # type: ignore[attr-defined]
+        return False
+    if not _auth_ok(handler):
+        handler._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})  # type: ignore[attr-defined]
+        return False
+    return True
 
 
 def _auth_ok(handler: BaseHTTPRequestHandler) -> bool:
@@ -583,11 +848,12 @@ def _auth_ok(handler: BaseHTTPRequestHandler) -> bool:
         return provided == expected
 
 
-def _plans(horizon_hours: int = 24) -> list[dict[str, Any]]:
+def _plans(horizon_hours: int = 24, past_hours: int = 1, limit: int = 40) -> list[dict[str, Any]]:
     raw = _read_json(PLAN_BLOCKS)
     blocks = raw.get("blocks") if isinstance(raw.get("blocks"), list) else []
     now = datetime.now(timezone.utc)
     until = now + timedelta(hours=max(1, horizon_hours))
+    since = now - timedelta(hours=max(0, past_hours))
     out: list[dict[str, Any]] = []
     for b in blocks:
         if not isinstance(b, dict):
@@ -599,7 +865,7 @@ def _plans(horizon_hours: int = 24) -> list[dict[str, Any]]:
                 start = start.replace(tzinfo=timezone.utc)
         except ValueError:
             continue
-        if start < now - timedelta(hours=1) or start > until:
+        if start < since or start > until:
             continue
         out.append(
             {
@@ -613,167 +879,21 @@ def _plans(horizon_hours: int = 24) -> list[dict[str, Any]]:
             }
         )
     out.sort(key=lambda x: str(x.get("start_at") or ""))
-    return out[:40]
-
-
-def build_status() -> dict[str, Any]:
-    sync = _read_json(SYNC_PATH)
-    day = str(sync.get("last_local_date") or _today_local())
-    payload = _load_day(day)
-    if not payload:
-        today = _today_local()
-        payload = _load_day(today)
-        if payload:
-            day = today
-    wd = _day_summary(day, payload, sync) if payload else _read_json(TODAY_MIRROR) or None
-    cats = inventory_categories(payload) if payload else {"present": [], "count": 0}
-    source = str((sync.get("last_source") or "")).lower()
-    is_watch = bool(sync.get("last_is_watch")) or source in _WATCH_SOURCES
-    authentic = {
-        "watch_ingest": is_watch and source not in ("web_test", ""),
-        "wrote_life": bool(sync.get("last_wrote_life")),
-        "plans_from_watch": False,
-        "verdict": (
-            "authentic_watch"
-            if is_watch and source not in ("web_test", "")
-            else ("web_or_test" if source == "web_test" else "waiting")
-        ),
-    }
-    steps = sync.get("last_steps")
-    exercise_est = None
-    if isinstance(steps, (int, float)):
-        exercise_est = min(180, int(steps) // 100)
-    return {
-        "ok": True,
-        "reachable": True,
-        "service": "calt.focus.wearables_hub",
-        "version": _HUB_VERSION,
-        "last_sync": sync or None,
-        "wearable_day": wd,
-        "categories": cats,
-        "authentic": authentic,
-        "estimates": {
-            "steps_to_exercise": "steps // 100 (cap 180)",
-            "exercise_from_last_steps": exercise_est,
-            "distance_to_outdoor": "not mapped on Focus hub",
-            "stress_to_life": "stress / 20 → 1–5 (Study Life Tracker)",
-            "sleep_quality": "score / 20 → 1–5",
-        },
-        "applied_to_life": None,
-        "storage": {
-            "mirrors": str(BEHAVIOR),
-            "days": str(DAYS_DIR),
-            "sync": str(SYNC_PATH),
-            "note": "Focus writes behavior mirrors only (no Study life_daily_log).",
-        },
-    }
-
-
-_lock = threading.Lock()
-
-
-def ingest(body: dict[str, Any], *, keep_raw: bool = True, toast: bool = True) -> dict[str, Any]:
-    raw_body = body if isinstance(body, dict) else {}
-    foreign = foreign_health_source(raw_body)
-    if foreign:
-        return {
-            "ok": False,
-            "detail": (
-                f"Refused {foreign}. CALT Sync is the only health ingest "
-                "(watch Dump & Send → :8765)."
-            ),
-        }
-    with _lock:
-        coerced = coerce_ingest_body(raw_body)
-        day = str(coerced.get("local_date") or raw_body.get("local_date") or _today_local())[:10]
-        raw_path = None
-        if keep_raw and raw_body:
-            try:
-                raw_path = str(_save_raw_dump(day, raw_body, kind="ingest"))
-            except Exception as exc:  # pragma: no cover
-                print(f"  raw dump failed: {exc}", flush=True)
-        prior = _load_day(day)
-        dump_id = coerced.get("dump_id")
-        chunk_id = coerced.get("chunk_id") or (coerced.get("meta") or {}).get("chunk_id")
-        checksum = coerced.get("checksum")
-        duplicate = False
-        if dump_id and chunk_id and prior:
-            if (
-                prior.get("dump_id") == dump_id
-                and prior.get("chunk_id") == chunk_id
-                and prior.get("checksum") == checksum
-                and checksum
-            ):
-                duplicate = True
-        merged = prior if duplicate else _merge_day(prior, coerced)
-        if not duplicate:
-            if dump_id:
-                merged["dump_id"] = dump_id
-            if chunk_id:
-                merged["chunk_id"] = chunk_id
-            if checksum:
-                merged["checksum"] = checksum
-            if raw_path:
-                merged["last_raw_path"] = raw_path
-            _save_day(day, merged)
-        sync = _read_json(SYNC_PATH)
-        sync = _patch_sync_from_day(sync, day, merged, duplicate=duplicate)
-        if raw_path:
-            sync["last_raw_path"] = raw_path
-        _write_json(SYNC_PATH, sync)
-        summary = _day_summary(day, merged, sync)
-        _write_json(TODAY_MIRROR, summary)
-        write_sleep_windows(day, merged, summary)
-        life = wearable_to_life(day, summary, merged)
-        _save_life(day, life)
-        hours = summary.get("sleep_hours")
-        steps = summary.get("steps")
-        chunk_meta = coerced.get("chunk") if isinstance(coerced.get("chunk"), dict) else {}
-        if not chunk_meta and isinstance(raw_body.get("chunk"), dict):
-            chunk_meta = raw_body["chunk"]
-        part = chunk_meta.get("part") if chunk_meta else coerced.get("chunk_part")
-        total = chunk_meta.get("total") if chunk_meta else coerced.get("chunk_total")
-        is_final = True
-        if part is not None and total is not None:
-            try:
-                is_final = int(part) >= int(total)
-            except (TypeError, ValueError):
-                is_final = True
-        if toast and not duplicate and is_final:
-            bits = [day]
-            if isinstance(steps, (int, float)) and steps:
-                bits.append(f"{int(steps)} steps")
-            if isinstance(hours, (int, float)) and hours:
-                bits.append(f"{hours}h sleep")
-            record_ping(
-                source=str(merged.get("source") or "calt_zepp"),
-                message="Watch sync OK · " + " · ".join(bits),
-                extra={"kind": "ingest", "local_date": day, "duplicate": False},
-                toast=True,
-            )
-        return {
-            "ok": True,
-            "duplicate": duplicate,
-            "local_date": day,
-            "source": merged.get("source"),
-            "sleep": {"sleep_hours": hours, "score": summary.get("sleep_score")},
-            "wearable_day": summary,
-            "life": life,
-            "last_sync": sync,
-            "raw_path": raw_path,
-        }
+    return out[: max(1, limit)]
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = f"CALTFocusWearables/{_HUB_VERSION}"
 
     def log_message(self, fmt: str, *args: Any) -> None:
+        if sys.stderr is None:  # pythonw / hidden launch has no console
+            return
         sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
 
     def _cors(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CALT-Wearable-Key")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 
     def _json(self, code: int, payload: Any) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -878,6 +998,97 @@ class Handler(BaseHTTPRequestHandler):
             self._json(code, payload)
             return
 
+        if path == "/api/assistant/todos":
+            data = _read_json(ASSISTANT_TODOS)
+            items = data.get("items") if isinstance(data.get("items"), list) else []
+            sealed = data.get("sealed") if isinstance(data.get("sealed"), str) else ""
+            self._json(200, {"ok": True, "items": items, "sealed": sealed})
+            return
+
+        if path == "/api/backup/file":
+            # Encrypted phone backup + rules envelope kept on this PC (no cloud account).
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            name = (qs.get("name") or [""])[0]
+            if name not in BACKUP_FILE_NAMES:
+                self._json(400, {"ok": False, "detail": "unknown backup file"})
+                return
+            target = BACKUP_DIR / name
+            if not target.is_file():
+                self._json(404, {"ok": False, "detail": "no backup yet"})
+                return
+            self._bytes(200, target.read_bytes(), "application/octet-stream")
+            return
+
+        if path == "/api/plan/gemini":
+            # Plan-phase advisor state: latest proposal + saved goals. PC-local only.
+            if not _plan_gemini_allowed(self):
+                return
+            adv = _plan_advisor()
+            if adv is None:
+                self._json(503, {"ok": False, "detail": "plan advisor unavailable"})
+                return
+            self._json(200, {"ok": True, "goals": adv.goals_text_for_ui(), "proposal": adv.latest_proposal()})
+            return
+
+        if path in ("/api/focus/now", "/api/focus/bible", "/api/screen/summary", "/api/goals/today", "/api/blocker/profiles") and phone_bridge is not None:
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            if path == "/api/focus/now":
+                self._json(200, phone_bridge.focus_now(BEHAVIOR))
+            elif path == "/api/focus/bible":
+                self._json(200, phone_bridge.bible_today(BEHAVIOR))
+            elif path == "/api/screen/summary":
+                try:
+                    days = int((qs.get("days") or ["10"])[0])
+                except ValueError:
+                    days = 10
+                self._json(200, phone_bridge.screen_summary(BEHAVIOR, days))
+            elif path == "/api/blocker/profiles":
+                self._json(200, phone_bridge.blocker_profiles_get(BEHAVIOR))
+            else:
+                self._json(200, phone_bridge.goals_today(BEHAVIOR))
+            return
+
+        if path == "/screen" and phone_bridge is not None:
+            html = phone_bridge.screen_html(BEHAVIOR).encode("utf-8")
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+            return
+
+        if path == "/api/pc/clipboard":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            code, payload = _pc_clipboard_get()
+            self._json(code, payload)
+            return
+
+        if path == "/api/notes/tree":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            self._json(200, {"ok": True, "files": note_tree()})
+            return
+
+        if path == "/api/notes/file":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            rel = (qs.get("path") or [""])[0]
+            payload = note_file_payload(rel)
+            if payload is None:
+                self._json(404, {"ok": False, "detail": "note not found"})
+                return
+            self._json(200 if payload.get("ok", True) else 413, payload)
+            return
+
         if path.startswith("/api/wearables/zepp"):
             if not _auth_ok(self):
                 self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
@@ -888,46 +1099,22 @@ class Handler(BaseHTTPRequestHandler):
                     200,
                     {
                         "ok": True,
-                        "service": "wearables.zepp",
+                        "service": "calt.focus.phone_hub",
                         "hub": "focus",
                         "version": _HUB_VERSION,
                         "last_sync": _read_json(SYNC_PATH),
-                        "last_ping": _read_json(PING_PATH) or None,
                     },
                 )
-                return
-
-            if path.endswith("/ping") or path == "/api/wearables/zepp/ping":
-                self._json(
-                    200,
-                    {
-                        "ok": True,
-                        "last_ping": _read_json(PING_PATH) or None,
-                        "last_sync": _read_json(SYNC_PATH) or None,
-                    },
-                )
-                return
-
-            if path.endswith("/status") or path == "/api/wearables/zepp/status":
-                st = build_status()
-                st["last_ping"] = _read_json(PING_PATH) or None
-                self._json(200, st)
-                return
-
-            if "/day/" in path:
-                day = path.rsplit("/", 1)[-1][:10]
-                payload = _load_day(day)
-                sync = _read_json(SYNC_PATH)
-                day_obj = _day_summary(day, payload, sync) if payload else None
-                self._json(200, {"ok": True, "day": day_obj})
                 return
 
             if path.endswith("/plans") or path == "/api/wearables/zepp/plans":
                 try:
                     hours = int((qs.get("horizon_hours") or ["24"])[0])
+                    past = int((qs.get("past_hours") or ["1"])[0])
                 except ValueError:
-                    hours = 24
-                plans = _plans(hours)
+                    hours, past = 24, 1
+                # Watch keeps the short list; the phone calendar asks for a week (past_hours > 1).
+                plans = _plans(min(hours, 24 * 31), min(past, 24 * 31), limit=40 if past <= 1 else 400)
                 sync = _read_json(SYNC_PATH)
                 sync["last_plans_at"] = _now_iso()
                 sync["last_plan_count"] = len(plans)
@@ -940,10 +1127,321 @@ class Handler(BaseHTTPRequestHandler):
 
         self._json(404, {"ok": False, "detail": "not found"})
 
+    def do_PUT(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        qs = parse_qs(parsed.query)
+        if path != "/api/backup/file":
+            self._json(404, {"ok": False, "detail": "not found"})
+            return
+        if not _auth_ok(self):
+            self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+            return
+        name = (qs.get("name") or [""])[0]
+        if name not in BACKUP_FILE_NAMES:
+            self._json(400, {"ok": False, "detail": "unknown backup file"})
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            self._json(400, {"ok": False, "detail": "empty body"})
+            return
+        if length > BACKUP_MAX_BYTES:
+            self._json(413, {"ok": False, "detail": "backup too large"})
+            return
+        raw = self.rfile.read(length)
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = BACKUP_DIR / (name + ".tmp")
+        with _BACKUP_LOCK:
+            tmp.write_bytes(raw)
+            os.replace(tmp, BACKUP_DIR / name)
+        threading.Thread(target=_after_backup_write, args=(name,), daemon=True).start()
+        self._json(200, {"ok": True, "bytes": len(raw), "updated_at": _now_iso()})
+
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+
+        if path == "/api/notes/file":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            try:
+                body = self._read_body(max_bytes=16_000_000)
+            except ValueError as e:
+                self._json(413, {"ok": False, "detail": str(e)})
+                return
+            except json.JSONDecodeError:
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            rel = str(body.get("path") or (qs.get("path") or [""])[0] or "").strip()
+            text = body.get("text") if isinstance(body.get("text"), str) else None
+            b64 = body.get("base64") if isinstance(body.get("base64"), str) else None
+            payload = note_write(rel, text=text, b64=b64)
+            self._json(200 if payload.get("ok") else 400, payload)
+            return
+
+        if path == "/api/assistant/todos":
+            try:
+                body = self._read_body(max_bytes=600_000)
+            except ValueError as e:
+                self._json(413, {"ok": False, "detail": str(e)})
+                return
+            except json.JSONDecodeError:
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            items = body.get("items") if isinstance(body.get("items"), list) else []
+            sealed = body.get("sealed") if isinstance(body.get("sealed"), str) else ""
+            if sealed:
+                _write_json(
+                    ASSISTANT_TODOS,
+                    {"ok": True, "updated_at": _now_iso(), "items": [], "sealed": sealed[:500_000]},
+                )
+                self._json(200, {"ok": True, "sealed": True})
+                return
+            _write_json(
+                ASSISTANT_TODOS,
+                {"ok": True, "updated_at": _now_iso(), "items": items[:200]},
+            )
+            self._json(200, {"ok": True, "count": len(items[:200])})
+            return
+
+        if path == "/api/pc/launch":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            try:
+                body = self._read_body(max_bytes=4_000)
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            body = body if isinstance(body, dict) else {}
+            code, payload = _pc_launch(str(body.get("action") or ""))
+            self._json(code, payload)
+            return
+
+        if path == "/api/pc/control":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            try:
+                body = self._read_body(max_bytes=4_000)
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            body = body if isinstance(body, dict) else {}
+            code, payload = _pc_control(str(body.get("action") or ""))
+            self._json(code, payload)
+            return
+
+        if path == "/api/pc/clipboard":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            try:
+                body = self._read_body(max_bytes=60_000)
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            body = body if isinstance(body, dict) else {}
+            text = body.get("text")
+            if not isinstance(text, str):
+                self._json(400, {"ok": False, "detail": "missing text"})
+                return
+            code, payload = _pc_clipboard_set(text)
+            self._json(code, payload)
+            return
+
+        if path == "/api/pc/clipboard/image":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            try:
+                body = self._read_body(max_bytes=16_500_000)
+            except ValueError as e:
+                self._json(413, {"ok": False, "detail": str(e)})
+                return
+            except json.JSONDecodeError:
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            body = body if isinstance(body, dict) else {}
+            b64 = body.get("image_b64")
+            if not isinstance(b64, str) or not b64.strip():
+                self._json(400, {"ok": False, "detail": "missing image_b64"})
+                return
+            mime = str(body.get("mime") or "image/png")
+            code, payload = _pc_clipboard_set_image(b64, mime)
+            self._json(code, payload)
+            return
+
+        if path == "/api/plan/gemini":
+            if not _plan_gemini_allowed(self):
+                return
+            adv = _plan_advisor()
+            if adv is None:
+                self._json(503, {"ok": False, "detail": "plan advisor unavailable"})
+                return
+            try:
+                body = self._read_body(max_bytes=400_000)
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            goals = body.get("goals")
+            if goals is not None and not isinstance(goals, str):
+                self._json(400, {"ok": False, "detail": "goals must be text"})
+                return
+            try:
+                days = max(1, min(30, int(body.get("days") or 14)))
+            except (TypeError, ValueError):
+                days = 14
+            wake_hm = body.get("wake_hm") if isinstance(body.get("wake_hm"), str) else None
+            bedtime_hm = body.get("bedtime_hm") if isinstance(body.get("bedtime_hm"), str) else None
+            try:
+                study_hours = body.get("study_hours_per_day")
+                study_hours_per_day = float(study_hours) if study_hours is not None else None
+            except (TypeError, ValueError):
+                study_hours_per_day = None
+            study_blocks = body.get("study_blocks")
+            if study_blocks is not None and not isinstance(study_blocks, list):
+                self._json(400, {"ok": False, "detail": "study_blocks must be a list"})
+                return
+            day_blocks = body.get("day_blocks")
+            if day_blocks is not None and not isinstance(day_blocks, list):
+                self._json(400, {"ok": False, "detail": "day_blocks must be a list"})
+                return
+            if not _PLAN_GEMINI_LOCK.acquire(blocking=False):
+                self._json(429, {"ok": False, "detail": "a plan is already being generated"})
+                return
+            try:
+                proposal = adv.run(
+                    goals=goals,
+                    days=days,
+                    wake_hm=wake_hm,
+                    bedtime_hm=bedtime_hm,
+                    study_hours_per_day=study_hours_per_day,
+                    study_blocks=study_blocks,
+                    day_blocks=day_blocks,
+                )
+            except ValueError as exc:
+                self._json(400, {"ok": False, "detail": str(exc)})
+            except RuntimeError as exc:
+                self._json(502, {"ok": False, "detail": f"Gemini unavailable: {exc}"})
+            except Exception as exc:  # never leak internals/keys; log type only
+                sys.stderr.write(f"[plan_gemini] {type(exc).__name__}\n")
+                self._json(500, {"ok": False, "detail": "plan generation failed"})
+            else:
+                self._json(200, {"ok": True, "goals": adv.goals_text_for_ui(), "proposal": proposal})
+            finally:
+                _PLAN_GEMINI_LOCK.release()
+            return
+
+        if path == "/api/plan/gemini/chat":
+            if not _plan_gemini_allowed(self):
+                return
+            adv = _plan_advisor()
+            if adv is None:
+                self._json(503, {"ok": False, "detail": "plan advisor unavailable"})
+                return
+            try:
+                body = self._read_body(max_bytes=400_000)
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            message = body.get("message")
+            if not isinstance(message, str):
+                self._json(400, {"ok": False, "detail": "message must be text"})
+                return
+            try:
+                days = body.get("days")
+                days_n = max(1, min(30, int(days))) if days is not None else None
+            except (TypeError, ValueError):
+                days_n = None
+            wake_hm = body.get("wake_hm") if isinstance(body.get("wake_hm"), str) else None
+            bedtime_hm = body.get("bedtime_hm") if isinstance(body.get("bedtime_hm"), str) else None
+            try:
+                study_hours = body.get("study_hours_per_day")
+                study_hours_per_day = float(study_hours) if study_hours is not None else None
+            except (TypeError, ValueError):
+                study_hours_per_day = None
+            study_blocks = body.get("study_blocks")
+            if study_blocks is not None and not isinstance(study_blocks, list):
+                self._json(400, {"ok": False, "detail": "study_blocks must be a list"})
+                return
+            day_blocks = body.get("day_blocks")
+            if day_blocks is not None and not isinstance(day_blocks, list):
+                self._json(400, {"ok": False, "detail": "day_blocks must be a list"})
+                return
+            if not _PLAN_GEMINI_LOCK.acquire(blocking=False):
+                self._json(429, {"ok": False, "detail": "a plan is already being generated"})
+                return
+            try:
+                proposal = adv.chat(
+                    message,
+                    days=days_n,
+                    wake_hm=wake_hm,
+                    bedtime_hm=bedtime_hm,
+                    study_hours_per_day=study_hours_per_day,
+                    study_blocks=study_blocks,
+                    day_blocks=day_blocks,
+                )
+            except ValueError as exc:
+                self._json(400, {"ok": False, "detail": str(exc)})
+            except RuntimeError as exc:
+                self._json(502, {"ok": False, "detail": f"Gemini unavailable: {exc}"})
+            except Exception as exc:
+                sys.stderr.write(f"[plan_gemini] chat {type(exc).__name__}\n")
+                self._json(500, {"ok": False, "detail": "plan chat failed"})
+            else:
+                self._json(200, {"ok": True, "goals": adv.goals_text_for_ui(), "proposal": proposal})
+            finally:
+                _PLAN_GEMINI_LOCK.release()
+            return
+
+        if path == "/api/plan/gemini/applied":
+            if not _plan_gemini_allowed(self):
+                return
+            adv = _plan_advisor()
+            if adv is None:
+                self._json(503, {"ok": False, "detail": "plan advisor unavailable"})
+                return
+            try:
+                body = self._read_body(max_bytes=500_000)
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            assignments = body.get("assignments")
+            if assignments is not None and not isinstance(assignments, list):
+                self._json(400, {"ok": False, "detail": "assignments must be a list"})
+                return
+            proposal_id = body.get("proposal_id") if isinstance(body.get("proposal_id"), str) else None
+            try:
+                saved = adv.mark_assignments_applied(assignments=assignments, proposal_id=proposal_id)
+            except Exception as exc:
+                sys.stderr.write(f"[plan_gemini] applied {type(exc).__name__}\n")
+                self._json(500, {"ok": False, "detail": "could not save assignments"})
+                return
+            self._json(200, {"ok": True, "assignments": saved})
+            return
+
+        if path in ("/api/focus/bible/done", "/api/phone/day", "/api/blocker/profiles") and phone_bridge is not None:
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            try:
+                # /api/phone/day carries recent spend events + todos + journal; allow more room.
+                body = self._read_body(max_bytes=150_000 if path == "/api/phone/day" else 50_000)
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            body = body if isinstance(body, dict) else {}
+            if path == "/api/focus/bible/done":
+                code, payload = phone_bridge.bible_mark(str(body.get("slot") or ""), bool(body.get("done", True)))
+                self._json(code, payload)
+            elif path == "/api/blocker/profiles":
+                self._json(200, phone_bridge.blocker_profiles_save(BEHAVIOR, body))
+            else:
+                self._json(200, phone_bridge.save_phone_day(BEHAVIOR, body))
+            return
 
         if path.startswith("/api/nutrition"):
             # Photo analyze sends base64 JPEG/PNG — allow ~8MB JSON for that route only.
@@ -960,79 +1458,20 @@ class Handler(BaseHTTPRequestHandler):
             self._json(code, payload)
             return
 
-        if path in (
-            "/api/wearables/zepp/ping",
-            "/api/wearables/zepp/ping/",
-        ):
-            if not _auth_ok(self):
-                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
-                return
-            try:
-                body = self._read_body(max_bytes=8_000)
-            except ValueError as e:
-                self._json(413, {"ok": False, "detail": str(e)})
-                return
-            except json.JSONDecodeError:
-                body = {}
-            src = str((body or {}).get("source") or "amazfit_calt_sync")[:64]
-            msg = str((body or {}).get("message") or "Watch ping")[:160]
-            ping = record_ping(source=src, message=msg, extra={"via": "POST /ping"}, toast=True)
-            self._json(200, {"ok": True, "ping": ping, "hub": "focus", "version": _HUB_VERSION})
-            return
-
-        if path in (
-            "/api/wearables/zepp/raw",
-            "/api/wearables/zepp/raw/",
-        ):
-            if not _auth_ok(self):
-                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
-                return
-            try:
-                body = self._read_body()
-            except ValueError as e:
-                self._json(413, {"ok": False, "detail": str(e)})
-                return
-            except json.JSONDecodeError:
-                self._json(400, {"ok": False, "detail": "invalid JSON"})
-                return
-            # Watch sends raw sensor blob; Focus hub coerces + mirrors.
-            if isinstance(body, dict) and "source" not in body:
-                body = {**body, "source": "calt_zepp_raw"}
-            try:
-                result = ingest(body if isinstance(body, dict) else {}, keep_raw=True, toast=True)
-                result["mode"] = "raw_focus_process"
-            except Exception as e:  # pragma: no cover
-                self._json(500, {"ok": False, "detail": str(e)})
-                return
-            self._json(200 if result.get("ok") else 400, result)
-            return
-
-        if path in ("/api/wearables/zepp", "/api/wearables/zepp/"):
-            if not _auth_ok(self):
-                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
-                return
-            try:
-                body = self._read_body()
-            except ValueError as e:
-                self._json(413, {"ok": False, "detail": str(e)})
-                return
-            except json.JSONDecodeError:
-                self._json(400, {"ok": False, "detail": "invalid JSON"})
-                return
-            try:
-                result = ingest(body)
-            except Exception as e:  # pragma: no cover
-                self._json(500, {"ok": False, "detail": str(e)})
-                return
-            self._json(200 if result.get("ok") else 400, result)
-            return
-
         self._json(404, {"ok": False, "detail": "not found"})
 
     def do_DELETE(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+        if path == "/api/notes/file":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            rel = (qs.get("path") or [""])[0]
+            payload = note_delete(rel)
+            self._json(200 if payload.get("ok") else 400, payload)
+            return
         if path.startswith("/api/nutrition"):
             code, payload = handle_nutrition("DELETE", path, qs, None)
             self._json(code, payload)
@@ -1064,7 +1503,6 @@ def _start_https(host: str, tls_port: int) -> ThreadingHTTPServer | None:
 def main() -> int:
     BEHAVIOR.mkdir(parents=True, exist_ok=True)
     DAYS_DIR.mkdir(parents=True, exist_ok=True)
-    RAW_DIR.mkdir(parents=True, exist_ok=True)
     LIFE_DAYS_DIR.mkdir(parents=True, exist_ok=True)
     host = hub_host()
     port = hub_port()
@@ -1072,7 +1510,7 @@ def main() -> int:
     server = ThreadingHTTPServer((host, port), Handler)
     https = _start_https(host, tls_port)
     ips = _lan_ips()
-    print(f"Focus wearables hub v{_HUB_VERSION} on http://{host}:{port}", flush=True)
+    print(f"Focus phone hub v{_HUB_VERSION} on http://{host}:{port}", flush=True)
     if https:
         print(f"  camera HTTPS     -> https://127.0.0.1:{tls_port}/n  (Windows Chrome — accept cert once)", flush=True)
         for ip in ips[:4]:
@@ -1080,7 +1518,6 @@ def main() -> int:
     print(f"  PC HTTP fallback -> http://127.0.0.1:{port}/n", flush=True)
     for ip in ips[:4]:
         print(f"  phone HTTP       -> http://{ip}:{port}/n", flush=True)
-        print(f"  Amazfit Base URL -> http://{ip}:{port}", flush=True)
     print(f"  token -> {expected_key()}", flush=True)
     print(f"  mirrors -> {BEHAVIOR}", flush=True)
     try:
