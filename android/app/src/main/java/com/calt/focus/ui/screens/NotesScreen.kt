@@ -22,11 +22,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadForOffline
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileOpen
@@ -461,6 +464,163 @@ private fun NoteLibrary(
     var expanded by remember { mutableStateOf(setOf(folderOf(state.openNotePath))) }
     val nowMin = LocalTime.now().let { it.hour * 60 + it.minute }
     val block = state.currentBlock(nowMin)
+
+    // Shared hierarchy navigation state (synced with PC NOTES_ROOT over Tailscale)
+    val libScope = rememberCoroutineScope()
+    var currentDir by remember { mutableStateOf("") }
+    var dirHistory by remember { mutableStateOf(emptyList<String>()) }
+    var hubDirs by remember { mutableStateOf(emptyList<String>()) }
+    var fsMessage by remember { mutableStateOf("") }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // (relPath, isDir)
+    var renameInput by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // (relPath, isDir)
+
+    fun refreshDirs() {
+        libScope.launch {
+            hubDirs = CaltHubClient.fetchNoteDirs(state.hubConfig)
+        }
+    }
+    LaunchedEffect(state.noteFiles.size, state.hubConfig.baseUrl) { refreshDirs() }
+
+    fun navigateTo(target: String, pushHistory: Boolean = true) {
+        val clean = target.trim('/')
+        if (clean == currentDir) return
+        if (pushHistory) dirHistory = (dirHistory + currentDir).takeLast(32)
+        currentDir = clean
+    }
+    fun navigateBack() {
+        if (dirHistory.isNotEmpty()) {
+            val prev = dirHistory.last()
+            dirHistory = dirHistory.dropLast(1)
+            currentDir = prev
+        } else if (currentDir.isNotEmpty()) {
+            currentDir = currentDir.substringBeforeLast('/', "")
+        }
+    }
+    fun navigateUp() {
+        if (currentDir.isEmpty()) return
+        dirHistory = (dirHistory + currentDir).takeLast(32)
+        currentDir = currentDir.substringBeforeLast('/', "")
+    }
+
+    BackHandler(enabled = !searching && (currentDir.isNotEmpty() || dirHistory.isNotEmpty())) {
+        navigateBack()
+    }
+
+    // Direct child folders & files of currentDir (combining both file paths and empty hubDirs)
+    val childFolders = remember(allFiles, hubDirs, currentDir) {
+        val prefix = if (currentDir.isEmpty()) "" else "$currentDir/"
+        val set = linkedSetOf<String>()
+        allFiles.forEach { f ->
+            val p = f.path.replace('\\', '/')
+            if (p.startsWith(prefix)) {
+                val rest = p.removePrefix(prefix)
+                if ('/' in rest) set.add(rest.substringBefore('/'))
+            }
+        }
+        hubDirs.forEach { d ->
+            val p = d.replace('\\', '/').trim('/')
+            if (p.startsWith(prefix) && p.length > prefix.length) {
+                val rest = p.removePrefix(prefix)
+                set.add(rest.substringBefore('/'))
+            }
+        }
+        set.sortedBy { it.lowercase(Locale.US) }
+    }
+    val childFiles = remember(allFiles, currentDir) {
+        val prefix = if (currentDir.isEmpty()) "" else "$currentDir/"
+        allFiles.filter { f ->
+            val p = f.path.replace('\\', '/')
+            p.startsWith(prefix) && '/' !in p.removePrefix(prefix)
+        }.sortedBy { it.name.lowercase(Locale.US) }
+    }
+
+    if (showNewFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewFolderDialog = false },
+            title = { Text("New folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    singleLine = true,
+                    placeholder = { Text("Folder name") },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clean = newFolderName.trim().replace('\\', '/').trim('/')
+                        if (clean.isNotEmpty()) {
+                            val rel = if (currentDir.isEmpty()) clean else "$currentDir/$clean"
+                            showNewFolderDialog = false
+                            newFolderName = ""
+                            libScope.launch {
+                                val ok = CaltHubClient.createNoteFolder(state.hubConfig, rel)
+                                fsMessage = if (ok) "Created folder $rel" else "Failed to create folder (check PC hub)"
+                                if (ok) { refreshDirs(); onRefresh() }
+                            }
+                        }
+                    },
+                ) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") } },
+        )
+    }
+
+    renameTarget?.let { (srcPath, isDir) ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text(if (isDir) "Rename / move folder" else "Rename / move note") },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    singleLine = true,
+                    placeholder = { Text("New path (e.g. Folder/name.md)") },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val dst = renameInput.trim().replace('\\', '/').trim('/')
+                        renameTarget = null
+                        if (dst.isNotEmpty() && dst != srcPath) {
+                            libScope.launch {
+                                val ok = CaltHubClient.moveNoteItem(state.hubConfig, srcPath, dst)
+                                fsMessage = if (ok) "Moved to $dst" else "Move failed (check PC hub)"
+                                if (ok) { refreshDirs(); onRefresh() }
+                            }
+                        }
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } },
+        )
+    }
+
+    deleteTarget?.let { (delPath, isDir) ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text(if (isDir) "Delete folder on PC?" else "Delete note on PC?") },
+            text = { Text("Remove “$delPath” from the shared notes folder on your PC?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteTarget = null
+                        libScope.launch {
+                            val ok = CaltHubClient.deleteNoteFile(state.hubConfig, delPath)
+                            fsMessage = if (ok) "Deleted $delPath" else "Delete failed (check PC hub)"
+                            if (ok) { refreshDirs(); onRefresh() }
+                        }
+                    },
+                ) { Text("Delete", color = Color(0xFFF87171)) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
+        )
+    }
     val continueName = localName ?: state.openNotePath.takeIf { it.isNotBlank() }?.substringAfterLast('/')
 
     LazyColumn(
@@ -561,9 +721,19 @@ private fun NoteLibrary(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PillAction(Icons.Default.FileOpen, "Import from phone", filled = true, onClick = onOpenPhone)
-                    PillAction(Icons.Default.Refresh, "Refresh", onClick = onRefresh)
+                    PillAction(Icons.Default.FileOpen, "Import", filled = true, onClick = onOpenPhone)
+                    PillAction(Icons.Default.CreateNewFolder, "New folder", onClick = {
+                        newFolderName = ""
+                        showNewFolderDialog = true
+                    })
+                    PillAction(Icons.Default.Refresh, "Refresh", onClick = {
+                        refreshDirs()
+                        onRefresh()
+                    })
                     PillAction(Icons.Default.DownloadForOffline, "Save offline", onClick = onDownloadAll)
+                }
+                if (fsMessage.isNotBlank()) {
+                    Text(fsMessage, color = LimeAccent, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                 }
                 Text(
                     "Import saves on this phone and syncs into PC notes/phone_imports when the hub is up. Blocking IG / Reddit / YouTube opens Study Shorts from your last-read note.",
@@ -607,38 +777,170 @@ private fun NoteLibrary(
                     NoteFileRow(f, f.path == state.openNotePath, false, { onOpenPc(f.path) }, { onToggleStar(f.path) })
                 }
             }
-            if (groups.isNotEmpty()) item(key = "h:all") { SectionLabel("ALL FOLDERS") }
-        }
-
-        if (visibleFiles.isEmpty()) {
-            item(key = "empty") {
-                Text(
-                    if (allFiles.isEmpty() && imported.isEmpty()) {
-                        "No notes yet. Tap Import from phone to keep a file here, or connect to the hub and Refresh. " +
-                            "Supports MD, PDF, DOCX, PPTX, IPYNB, CSV, JSON, HTML, images and code."
-                    } else if (allFiles.isEmpty()) {
-                        "No PC hub notes listed. Imported phone files are above."
-                    } else {
-                        "No notes match your search."
-                    },
-                    color = MutedText,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            }
-        }
-
-        val autoOpen = searching || groups.size <= 3
-        groups.forEach { (folder, files) ->
-            val open = autoOpen || folder in expanded
-            item(key = "g:$folder") {
-                FolderHeader(folder, files.size, open) {
-                    if (!autoOpen) expanded = if (folder in expanded) expanded - folder else expanded + folder
+            item(key = "h:browser") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel("SHARED FILES (TAILSCALE SYNC)")
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SurfaceCard)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val canBack = dirHistory.isNotEmpty()
+                        val canUp = currentDir.isNotEmpty()
+                        IconButton(
+                            onClick = { navigateBack() },
+                            enabled = canBack,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = if (canBack) PaperNote else MutedText.copy(alpha = 0.35f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { navigateUp() },
+                            enabled = canUp,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.ArrowUpward,
+                                contentDescription = "Up one level",
+                                tint = if (canUp) PaperNote else MutedText.copy(alpha = 0.35f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Root",
+                                color = if (currentDir.isEmpty()) LimeAccent else PaperNote,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { navigateTo("") }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                            val segs = if (currentDir.isEmpty()) emptyList() else currentDir.split('/')
+                            segs.forEachIndexed { idx, seg ->
+                                Text("›", color = MutedText, fontSize = 12.sp)
+                                val target = segs.take(idx + 1).joinToString("/")
+                                val isLast = idx == segs.lastIndex
+                                Text(
+                                    seg,
+                                    color = if (isLast) LimeAccent else PaperNote,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { navigateTo(target) }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
-            if (open) {
-                items(files, key = { "f:" + it.path }) { f ->
-                    NoteFileRow(f, f.path == state.openNotePath, f.path in starred, { onOpenPc(f.path) }, { onToggleStar(f.path) })
+        }
+
+        if (!searching) {
+            items(childFolders, key = { "dir:$currentDir/$it" }) { folderName ->
+                val fullRel = if (currentDir.isEmpty()) folderName else "$currentDir/$folderName"
+                val count = allFiles.count { f ->
+                    val p = f.path.replace('\\', '/')
+                    p.startsWith("$fullRel/")
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SurfaceCard)
+                        .clickable { navigateTo(fullRel) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Folder, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(22.dp))
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(folderName, color = PaperNote, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("$count ${if (count == 1) "file" else "files"}", color = MutedText, fontSize = 11.sp)
+                    }
+                    IconButton(
+                        onClick = { renameInput = fullRel; renameTarget = fullRel to true },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename folder", tint = MutedText, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(
+                        onClick = { deleteTarget = fullRel to true },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete folder", tint = MutedText, modifier = Modifier.size(16.dp))
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MutedText, modifier = Modifier.size(18.dp))
+                }
+            }
+            items(childFiles, key = { "cf:" + it.path }) { f ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        NoteFileRow(f, f.path == state.openNotePath, f.path in starred, { onOpenPc(f.path) }, { onToggleStar(f.path) })
+                    }
+                    IconButton(
+                        onClick = { renameInput = f.path; renameTarget = f.path to false },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(Icons.Default.DriveFileRenameOutline, contentDescription = "Rename/Move", tint = MutedText, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(
+                        onClick = { deleteTarget = f.path to false },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MutedText, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+            if (childFolders.isEmpty() && childFiles.isEmpty()) {
+                item(key = "empty_dir") {
+                    Text(
+                        "This folder is empty. Tap New folder or Import to add files.",
+                        color = MutedText,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 10.dp),
+                    )
+                }
+            }
+        } else {
+            if (visibleFiles.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        "No notes match your search.",
+                        color = MutedText,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                }
+            }
+            val autoOpen = searching || groups.size <= 3
+            groups.forEach { (folder, files) ->
+                val open = autoOpen || folder in expanded
+                item(key = "g:$folder") {
+                    FolderHeader(folder, files.size, open) {
+                        if (!autoOpen) expanded = if (folder in expanded) expanded - folder else expanded + folder
+                    }
+                }
+                if (open) {
+                    items(files, key = { "f:" + it.path }) { f ->
+                        NoteFileRow(f, f.path == state.openNotePath, f.path in starred, { onOpenPc(f.path) }, { onToggleStar(f.path) })
+                    }
                 }
             }
         }
@@ -1646,6 +1948,8 @@ internal fun MarkdownBlocksView(markdown: String, style: ReaderStyle = ReaderSty
             }
             is MdBlock.Code -> if (block.lang.equals("mermaid", ignoreCase = true) || block.lang.equals("mmd", ignoreCase = true)) {
                 MermaidCodeBlock(block.code, style = style)
+            } else if (block.lang.equals("figure", ignoreCase = true)) {
+                FigureShortBlock(block.code, style = style)
             } else Column(
                 Modifier
                     .fillMaxWidth()
@@ -1878,7 +2182,7 @@ private fun DocxNoteViewer(base64: String) {
         if (paragraphs.isEmpty()) {
             Text("No readable text found in this DOCX.", color = MutedText, fontSize = 13.sp)
         }
-        paragraphs.take(400).forEach { p ->
+        paragraphs.forEach { p ->
             Text(p, color = PaperNote.copy(alpha = 0.92f), fontSize = 14.sp, lineHeight = 20.sp)
         }
     }
@@ -2001,6 +2305,7 @@ private fun CsvNoteViewer(text: String, delimiter: Char) {
 
 @Composable
 private fun CodeCard(label: String, text: String) {
+    val chunks = remember(text) { text.chunked(8_000) }
     Column(
         Modifier
             .fillMaxWidth()
@@ -2009,18 +2314,21 @@ private fun CodeCard(label: String, text: String) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(label, color = LimeAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Text(
-            text.take(40_000),
-            color = PaperNote.copy(alpha = 0.92f),
-            fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        )
+        chunks.forEach { chunk ->
+            Text(
+                chunk,
+                color = PaperNote.copy(alpha = 0.92f),
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            )
+        }
     }
 }
 
 @Composable
 private fun PlainTextCard(label: String, text: String) {
+    val chunks = remember(text) { text.chunked(8_000) }
     Column(
         Modifier
             .fillMaxWidth()
@@ -2029,11 +2337,13 @@ private fun PlainTextCard(label: String, text: String) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(label, color = LimeAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Text(
-            text.take(40_000),
-            color = PaperNote.copy(alpha = 0.92f),
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-        )
+        chunks.forEach { chunk ->
+            Text(
+                chunk,
+                color = PaperNote.copy(alpha = 0.92f),
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+            )
+        }
     }
 }

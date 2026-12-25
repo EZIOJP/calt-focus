@@ -26,7 +26,9 @@ function formatMin(seconds) {
 function renderGate(gateCache, redirectsEnabled) {
   const chip = document.getElementById("gateChip");
   const meta = document.getElementById("gateMeta");
+  const toggle = document.getElementById("redirectsToggle");
   const banner = document.getElementById("enforceBanner");
+  toggle.checked = redirectsEnabled !== false;
   const setBanner = (on, text) => {
     if (!banner) return;
     banner.className = on ? "enforce-banner on" : "enforce-banner";
@@ -125,11 +127,9 @@ function load() {
       const log = result.dailyLog || [];
       const live = result.liveEntry;
       renderGate(result.gateCache, result.redirectsEnabled);
+      // Jarvis line is permanently off (background.js JARVIS_HARD_OFF); never show stale text.
       const jl = document.getElementById("jarvisLine");
-      if (jl) {
-        const t = (result.lastJarvisLine || "").trim();
-        jl.textContent = t ? "Jarvis: " + t : "";
-      }
+      if (jl) jl.textContent = "";
 
       if (live) {
         try {
@@ -196,6 +196,10 @@ function load() {
   );
   api.runtime.sendMessage({ type: "REFRESH_GATE" }, () => {});
 }
+
+document.getElementById("redirectsToggle").addEventListener("change", (e) => {
+  api.runtime.sendMessage({ type: "SET_REDIRECTS", enabled: e.target.checked });
+});
 
 document.getElementById("openDash").addEventListener("click", () => {
   api.tabs.create({ url: api.runtime.getURL("dashboard.html") });

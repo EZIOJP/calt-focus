@@ -27,3 +27,10 @@ int CmdGatewayListeningSlots();
  */
 std::string GatewayApplyOp(const std::string& op, const std::string& payloadJson,
                            const std::wstring& behaviorDir);
+
+/**
+ * In-process request/response dispatch (identical JSON protocol to the named pipe).
+ * Used by calt_focus when running the embedded enforcer — zero pipe hop.
+ */
+std::string CmdGatewayHandleRequestJson(const std::string& reqJson,
+                                        const std::wstring& behaviorDir);

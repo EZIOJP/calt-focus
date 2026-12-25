@@ -6,6 +6,16 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, "..");
 
+// Edge may keep a memory mapping on installed scripts. Avoid truncating live files.
+function publish(file, data) {
+  const bytes = Buffer.from(data);
+  if (fs.existsSync(file) && fs.readFileSync(file).equals(bytes)) return;
+  const staged = file + "." + process.pid + ".tmp";
+  fs.writeFileSync(staged, bytes);
+  try { fs.renameSync(staged, file); }
+  finally { fs.rmSync(staged, { force: true }); }
+}
+
 function bumpVersion() {
   const manPath = path.join(root, "manifest.json");
   const man = JSON.parse(fs.readFileSync(manPath, "utf8"));
@@ -28,7 +38,7 @@ function bumpVersion() {
   man.content_scripts = [
     {
       matches: ["<all_urls>"],
-      js: ["gate_policy.js", "content_score.js", "content_v2.js"],
+      js: ["gate_policy.js", "multilingual.js", "content_score.js", "content_v2.js"],
       run_at: "document_idle",
       all_frames: true,
       match_about_blank: true,
@@ -50,14 +60,15 @@ function bumpVersion() {
       matches: ["<all_urls>"],
     },
   ];
-  fs.writeFileSync(manPath, JSON.stringify(man, null, 2) + "\n");
-  return man.version;
+  return man;
 }
 
 async function build() {
-  const version = bumpVersion();
+  const man = bumpVersion();
+  const version = man.version;
 
-  await esbuild.build({
+  const v2Result = await esbuild.build({
+    write: false,
     entryPoints: [path.join(root, "src/v2_globals.js")],
     bundle: true,
     outfile: path.join(root, "v2_bundle.js"),
@@ -67,7 +78,8 @@ async function build() {
     legalComments: "none",
   });
 
-  await esbuild.build({
+  const offscreen = await esbuild.build({
+    write: false,
     entryPoints: [path.join(root, "src/offscreen_main.js")],
     bundle: true,
     outfile: path.join(root, "offscreen.js"),
@@ -78,7 +90,9 @@ async function build() {
   });
 
   // content_v2 is already IIFE source — copy
-  fs.copyFileSync(path.join(root, "src/content_v2.js"), path.join(root, "content_v2.js"));
+  publish(path.join(root, "content_v2.js"), fs.readFileSync(path.join(root, "src/content_v2.js")));
+  publish(path.join(root, "offscreen.js"), offscreen.outputFiles[0].contents);
+  publish(path.join(root, "v2_bundle.js"), v2Result.outputFiles[0].contents);
 
   const policy = fs.readFileSync(path.join(root, "gate_policy.js"), "utf8");
   const v2 = fs.readFileSync(path.join(root, "v2_bundle.js"), "utf8");
@@ -93,7 +107,8 @@ async function build() {
     "\n\n// ----- end v2_bundle.js -----\n\n// ----- begin background.js -----\n" +
     bg.trimEnd() +
     "\n\n// ----- end background.js -----\n";
-  fs.writeFileSync(path.join(root, "service_worker.js"), out);
+  publish(path.join(root, "service_worker.js"), out);
+  publish(path.join(root, "manifest.json"), JSON.stringify(man, null, 2) + "\n");
   console.log("Built Gate v" + version);
 }
 

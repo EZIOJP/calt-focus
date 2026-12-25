@@ -186,6 +186,20 @@ fun DashboardScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 1. Compact Top Status & Action Bar
+        pc?.readingGoal?.takeIf { it.day == todayDate.toString() }?.let { goal ->
+            item(key = "reading-goal") {
+                Column(Modifier.padding(vertical = 8.dp)) {
+                    Text("Reading · ${goal.minutes} / ${goal.targetMinutes} min")
+                    Text(
+                        when {
+                            goal.met -> "Goal met on desktop"
+                            goal.timerRunning -> "Desktop reading timer running"
+                            else -> "Start the reading timer on desktop"
+                        },
+                    )
+                }
+            }
+        }
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),

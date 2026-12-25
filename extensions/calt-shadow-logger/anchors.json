@@ -1,0 +1,13 @@
+{
+  "model_note": "Negative anchors shaped like page titles. Add game/channel-specific rows as needed.",
+  "anchors": [
+    { "id": "meme_compilation", "text": "funny meme compilation" },
+    { "id": "gaming_stream", "text": "gaming stream highlights and gameplay footage" },
+    { "id": "celebrity_gossip", "text": "celebrity gossip and drama" },
+    { "id": "short_form_feed", "text": "short-form video feed (shorts, reels)" },
+    { "id": "social_trending", "text": "social media feed and trending posts" },
+    { "id": "movie_trailers", "text": "movie and TV trailers, reviews, and fan theories" },
+    { "id": "sports_highlights", "text": "sports scores and match highlights" },
+    { "id": "shopping_deals", "text": "online shopping deals and product reviews" }
+  ]
+}

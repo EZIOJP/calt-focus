@@ -1,6 +1,6 @@
-# Focus wearables — ZeppBridge (preferred) + CALT Sync
+# Focus wearables — ZeppBridge
 
-## Preferred path — [ZeppBridge](https://github.com/lingcang728/ZeppBridge)
+## How watch data arrives — [ZeppBridge](https://github.com/lingcang728/ZeppBridge)
 
 ```text
 Amazfit  -->  Zepp phone cloud  -->  ZeppBridge desktop (local zepp.db)
@@ -19,7 +19,24 @@ Amazfit  -->  Zepp phone cloud  -->  ZeppBridge desktop (local zepp.db)
 | **Pull** | Settings → Watch ↔ PC → **Pull from ZeppBridge**, or `python scripts\run\pull_zeppbridge.py` |
 | **Auto** | Desktop Focus pulls once on start when last ingest is &gt;4h old or not today (throttled 3h) |
 
-Keep ZeppBridge open and synced. ZeppBridge writing `zepp.db` ≠ Focus mirrors updating — Health reads Focus JSON only after a pull. CALT Sync below stays as a fallback.
+Keep ZeppBridge open and synced. ZeppBridge writing `zepp.db` ≠ Focus mirrors updating — Health reads Focus JSON only after a pull.
+
+## Bluetooth scale readings
+
+In Android Settings, open **Scale readings** and tap **Scan Bluetooth**.
+On Android 12 or later, grant Nearby devices, wake your scale, and select
+your device from the results. CALT reads the standard Bluetooth Weight Scale
+and Body Composition profiles. With **Prefer body composition** enabled it
+records body fat and any additional measurements present on that profile.
+Use weight mode if the device sends its weight through a separate profile.
+Devices with their own protocols show service and characteristic IDs to help identify the
+adapter they need. Direct support for Dr Trust Olympus FG263ULB-509 is unverified.
+
+If your scale app writes weight to Health Connect, **Import weight** reads up to
+100 entries from the last 30 days after you grant weight access. You can also
+enter a reading manually. All readings save on the phone first. **Sync to PC**
+sends saved readings to your paired PC Hub, where Health shows the latest five.
+Replaying a sync updates the same entries. These controls do not use Accessibility.
 
 ### Collector format (schema 3)
 
@@ -36,45 +53,9 @@ Keep ZeppBridge open and synced. ZeppBridge writing `zepp.db` ≠ Focus mirrors 
 
 Promoted onto the wearable summary for Health UI: `readiness`, `training_load`, `hybrid_charge`, `physical_charge`, `mental_charge`, `sleep_hrv`, `stress_min`, `stress_max`, `active_minutes`.
 
-## Legacy path — CALT Sync (Amazfit)
-
-```text
-T-Rex CALT Sync  --BLE-->  Phone Zepp side service  --HTTP-->  calt_sync_host :8765
-                                                                  │
-                                                                  ▼
-                                       wearable_*.json + life_days/ + Health UI
-```
-
-| Setting | Value |
-|---------|--------|
-| **Receiver** | `calt_sync_host.exe` (C++) — **not** Python, not the enforcer |
-| **Base URL** | `http://192.168.0.110:8765` (this PC’s Wi‑Fi LAN IP; update if DHCP changes) |
-| **Token** | `calt-local-wearables` |
-| **Ingest** | `POST /api/wearables/zepp` (+ `/raw`, `/ping`) |
-| **Health check** | Phone browser → `http://192.168.0.110:8765/health` |
-
-Never use `http://127.0.0.1:8765` from the phone/watch — that is the phone itself.
-
-Live mirror of the URL: `data/productivity/behavior/calt_sync_url.json` (written whenever the receiver starts).
-
-## Setup (once)
-
-1. Admin once: `scripts\run\open_firewall_hub_8765.bat`
-2. Start + keep alive: `scripts\run\start_calt_sync_host.bat`  
-   Or install logon task:  
-   `powershell -File scripts\run\ensure_calt_sync_host.ps1 -InstallTask`
-3. Sideload watch app: [`packages/calt-zepp`](../packages/calt-zepp) **4.4+**
-4. Phone Zepp → CALT Sync settings → Base URL + token from the table above
-5. Watch: **Dump & Send** once; enable **Auto sync** if you want recurring dumps
-
-`ensure_calt_sync_host.ps1` clears port conflicts (e.g. `python -m http.server 8765`) before starting the C++ receiver with an exclusive bind.
-
-## Do not use for watch ingest
-
-- `scripts\run\start_wearables_hub.bat` / `wearables_hub.py` — deprecated for Amazfit; fights `:8765`
-- SoftLand/Arm enforcer — different process, different job
-
 ## Focus UI
 
-- Settings → Watch ↔ PC — hub status
-- Sidebar **Health** — Life Tracker from last dump
+- Settings → Watch ↔ PC — **Pull from ZeppBridge**
+- Sidebar **Health** — Life Tracker from the latest ZeppBridge pull
+- Phone hub (`scripts\run\start_phone_hub.bat`, `:8767`) serves these read-only mirrors to the Android app.
+

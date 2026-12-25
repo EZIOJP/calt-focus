@@ -25,6 +25,10 @@ class FocusApp {
   void EnsureEnforcer();
   /** Stop + start CALTEnforcer (or console fallback). Desktop tracker rides along. */
   void RestartEnforcer();
+  void StopEnforcer();
+  void DeployEnforcerService();
+  void RunEnforcerConsole();
+  std::wstring EnforcerManagerStatusLine() const;
   bool EnsurePrebuiltUiReady();
   bool EnsureFocusStaticServer();
   bool RunLifecycleCommand(const wchar_t* command, bool wait);
@@ -74,6 +78,4 @@ class FocusApp {
   std::string last_status_push_fp_;
   std::wstring last_kill_toast_;
   bool kill_toast_primed_ = false;
-  std::string last_wearables_ping_id_;
-  bool wearables_ping_primed_ = false;
 };

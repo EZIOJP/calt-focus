@@ -1,8 +1,4 @@
 const FALLBACK_LINKS = [
-  { title: "Bible reader", url: "http://localhost:5173/bible", source: "calt" },
-  { title: "Today's plan", url: "http://localhost:5173/productivity?tab=plan", source: "calt" },
-  { title: "Lecture notes", url: "http://localhost:5173/lecture-notes", source: "calt" },
-  { title: "Review hub", url: "http://localhost:5173/review", source: "calt" },
   { title: "Scaler", url: "https://www.scaler.com/", source: "allowlist" },
   { title: "Colab", url: "https://colab.research.google.com/", source: "allowlist" },
   { title: "GitHub", url: "https://github.com/", source: "allowlist" },
@@ -21,87 +17,55 @@ function fmtMin(n) {
   const m = Math.max(0, Math.round(Number(n)));
   const h = Math.floor(m / 60);
   const r = m % 60;
-  const hours = h === 1 ? "1 hour" : h + " hours";
-  const mins = r === 1 ? "1 min" : r + " mins";
-  if (h === 0) return hours + " " + mins;
-  if (r === 0) return hours;
-  return hours + " " + mins;
+  if (h === 0) return r + " min";
+  if (r === 0) return h + (h === 1 ? " hr" : " hrs");
+  return h + " hr " + r + " min";
 }
 
 function renderStats(g) {
   const root = document.getElementById("stats");
-  if (!g || g._offline) {
-    root.innerHTML =
-      '<div class="stat wide"><div class="k">Status</div>' +
-      '<div class="v muted">Gate API unreachable — start CALT (:8000). Shortcuts below still work.</div></div>';
+  if (!g || g._offline || (g.degraded && g.productive_minutes == null)) {
+    root.textContent = "Open CALT Focus on your PC to refresh today’s progress.";
     return;
   }
-  const prod = g.productive_minutes;
+  const browser = g.browser || {};
+  const morning = g.morning || {};
+  const mode = String(browser.mode || browser.mode_label || g.browser_mode || "").toLowerCase();
   const goal = g.daily_goal_minutes;
-  const left = g.remaining_minutes;
-  const modeRaw = ((g.browser && (g.browser.mode_label || g.browser.mode)) || g.browser_mode || "—");
-  const mode = String(modeRaw).toUpperCase();
-  const modeLc = String(modeRaw).toLowerCase();
-  const pct = goal > 0 && prod != null ? Math.min(100, Math.round((Number(prod) / Number(goal)) * 100)) : 0;
-  const bible = g.chapter_goal_met ? "Done" : "Needed";
-  const block = g.current_block;
-  const inFocusMode = modeLc === "study" || modeLc === "bible" || modeLc === "planning";
-  const goalMet = Boolean(g.goal_met || g.day_unlimited);
-  const rewardDay = Boolean(g.reward_day);
-  const dayPass = Boolean(g.day_pass);
-  const freeWin = Boolean(g.free_window) || (Boolean(g.unlocked) && !inFocusMode);
-  const incubating = Boolean((g.incubation && g.incubation.active) || (g.browser && g.browser.incubation_active));
-
-  // Do not label timed SoftLand free (closeout) as "Goal met".
-  let unlockKey = "Time left to unlock";
-  let unlockVal = "Locked";
-  if (incubating) {
-    unlockKey = "Incubation break";
-    const rem = (g.incubation && g.incubation.remaining_sec) || 0;
-    unlockVal = rem > 0
-      ? Math.round(rem / 60) + " min left · entertainment blocked"
-      : "Entertainment blocked — open CALT Desktop · Focus";
-  } else if ((goalMet || rewardDay || dayPass) && inFocusMode) {
-    unlockKey = "Daily goal";
-    unlockVal = block && block.title
-      ? "Met — still locked for this study block"
-      : "Met — still locked in " + mode + " mode";
-  } else if (rewardDay) {
-    unlockKey = "Daily unlock";
-    unlockVal = "Reward day · YouTube & games OK";
-  } else if (dayPass) {
-    unlockKey = "Daily unlock";
-    unlockVal = "Day pass · YouTube & games OK";
-  } else if (goalMet) {
-    unlockKey = "Daily unlock";
-    unlockVal = "Goal met · YouTube & games OK";
-  } else if (freeWin) {
-    unlockKey = "Timed free";
-    unlockVal = g.free_until
-      ? "Free until " + String(g.free_until).slice(11, 16) + " · not goal met"
-      : "Timed SoftLand free · daily goal still open";
-  } else if (left != null) {
-    unlockVal = fmtMin(left) + " study left";
+  const prod = g.productive_minutes;
+  const target = goal > 0 && g.has_daily_goal !== false && g.planning_enabled !== false;
+  const free = mode === "free";
+  let label = mode ? mode[0].toUpperCase() + mode.slice(1) + " mode" : "Mode unavailable";
+  if (free && g.reward_day) label = "Reward day";
+  else if (free && g.day_pass) label = "Day pass";
+  else if (free && g.free_window && g.free_until) {
+    const end = new Date(g.free_until);
+    if (Number.isFinite(end.getTime())) label = "Free until " + end.toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
   }
-
-  let blockHtml = "";
-  if (block && block.title) {
-    const leftB = block.minutes_left != null ? " · " + fmtMin(block.minutes_left) + " left in block" : "";
-    blockHtml =
-      '<div class="stat wide"><div class="k">Now on plan</div>' +
-      '<div class="v muted">' + escapeHtml(block.title) +
-      (block.category ? " · " + escapeHtml(block.category) : "") +
-      escapeHtml(leftB) + "</div></div>";
+  const row = (a,b,cls) => '<div class="row ' + cls + '"><span>' + escapeHtml(a) + '</span><span>' + escapeHtml(b) + '</span></div>';
+  let html = '<div class="heading"><h2>Today</h2><span class="badge">' + escapeHtml(label) + '</span></div>';
+  html += row(fmtMin(prod) + " focused", target ? fmtMin(goal) + " target" :
+    g.planning_enabled === false ? "Planning off" : goal == null ? "Target unavailable" : "Daily goal off (0 min)", "summary");
+  if (target && prod != null) {
+    const percent = Math.min(100, Math.max(0, Math.floor(prod * 100 / goal)));
+    html += '<div class="track" role="progressbar" aria-label="Daily focus" aria-valuenow="' + percent +
+      '"><div style="width:' + percent + '%"></div></div>';
+    html += row(percent + "% complete", prod >= goal ? "Target reached" : fmtMin(goal - prod) + " to target", "muted");
   }
-  root.innerHTML =
-    '<div class="stat"><div class="k">Studied today</div><div class="v">' + escapeHtml(fmtMin(prod)) + "</div></div>" +
-    '<div class="stat"><div class="k">Daily goal</div><div class="v">' + escapeHtml(fmtMin(goal)) + "</div></div>" +
-    '<div class="stat wide"><div class="k">' + escapeHtml(unlockKey) + "</div>" +
-    '<div class="v accent">' + escapeHtml(unlockVal) + "</div>" +
-    '<div class="bar"><span style="width:' + pct + '%"></span></div></div>' +
-    '<div class="stat"><div class="k">Mode</div><div class="v">' + escapeHtml(mode) + "</div></div>" +
-    '<div class="stat"><div class="k">Bible chapter</div><div class="v">' + escapeHtml(bible) + "</div></div>" +
-    blockHtml;
+  if (g.scheduled_study) {
+    const {minutes, blocks} = g.scheduled_study;
+    html += row("Scheduled study", fmtMin(minutes) + " · " + blocks + (blocks === 1 ? " block" : " blocks"), "detail");
+    if (minutes > 0 && goal === 0) html += '<p class="muted">Your plan has study time. Set a blocking target in CALT Focus under Edit goal.</p>';
+  }
+  if (g.current_block?.title) html += row(g.current_block.title,
+    g.current_block.minutes_left == null ? "On your plan" : fmtMin(g.current_block.minutes_left) + " left", "detail");
+  const done = (v) => v == null ? "Unavailable" : v ? "Done" : "Pending";
+  html += row("Bible chapter", done(g.chapter_goal_met ?? morning.bible_done), "detail");
+  if (g.planning_enabled !== false && morning.plan_done != null)
+    html += row("Today’s plan", morning.plan_done ? "Confirmed" : "Pending", "");
+  if (morning.next === "bible" || morning.next === "plan")
+    html += '<div class="detail good">' + (morning.next === "bible" ? "Read today’s Bible chapter" : "Confirm today’s plan") + " in CALT Focus.</div>";
+  root.innerHTML = html;
 }
 
 function escapeHtml(s) {
@@ -112,85 +76,43 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-function linkClass(source, index) {
-  if (index < 2 && source === "calt") return "link primary";
-  if (source === "goal") return "link goal";
-  if (source === "notes" || source === "notes_link") return "link notes";
-  return "link";
-}
-
-function renderLinks(links) {
-  const root = document.getElementById("links");
-  const list = Array.isArray(links) && links.length ? links : FALLBACK_LINKS;
-  root.innerHTML = "";
-  list.forEach(function (item, i) {
-    if (!item || !item.url) return;
+let lastLinks;
+function renderLinks(g) {
+  const links = [...(g?.suggested_links || [])];
+  const morning = g?.morning || {};
+  if (morning.plan_url) links.unshift({title:"Today’s plan", url:morning.plan_url});
+  if (morning.bible_url) links.unshift({title:"Bible reader", url:morning.bible_url});
+  const destinations = new Map();
+  for (const item of [...links, ...FALLBACK_LINKS]) {
+    if (!item?.url) continue;
+    try {
+      const url = new URL(item.url);
+      if (!["https:", "http:"].includes(url.protocol) || destinations.has(url.href)) continue;
+      destinations.set(url.href, item.title || url.hostname);
+    } catch { /* Ignore malformed suggestions. */ }
+  }
+  const key = JSON.stringify([...destinations]);
+  if (key === lastLinks) return;
+  lastLinks = key;
+  const row = document.createElement("div");
+  row.className = "link-row";
+  for (const [href, title] of destinations) {
     const a = document.createElement("a");
-    a.className = linkClass(item.source || "", i);
-    a.href = item.url;
-    a.textContent = item.title || item.url;
-    // Same-tab navigate — avoid FOCUS_CALT / ensureOneCaltTab from this page.
-    a.target = "_self";
-    a.rel = "noopener";
-    root.appendChild(a);
-  });
+    a.href = href;
+    a.textContent = title;
+    row.appendChild(a);
+  }
+  document.getElementById("links").replaceChildren(row);
 }
 
 function applyGate(g, fromCache) {
   const status = document.getElementById("status");
-  const title = document.getElementById("title");
-  const body = document.getElementById("body");
-  if (!g || g._offline) {
-    status.textContent = "Gate unreachable — start CALT API (:8000). Showing fallback shortcuts.";
-    renderStats(g || { _offline: true });
-    renderLinks(null);
-    return;
-  }
-  const morning = g.morning || {};
-  const browser = g.browser || {};
-  const next = morning.next || browser.morning_next || "open";
-  if (next === "bible") {
-    title.textContent = "Morning — Bible first";
-    body.textContent =
-      "Finish today’s Bible chapter, then confirm your plan. Only this tab is locked; other tabs are untouched.";
-  } else if (next === "plan") {
-    title.textContent = "Morning — Confirm plan";
-    body.textContent = "Review goals and confirm today’s plan. Pick a shortcut below — opens in this tab.";
-  } else {
-    title.textContent = "Distraction site blocked";
-    const modeLc = String(browser.mode_label || browser.mode || "").toLowerCase();
-    const goalMet = Boolean(g.goal_met || g.day_unlimited);
-    const freeWin = Boolean(g.free_window);
-    const incubating = Boolean((g.incubation && g.incubation.active) || browser.incubation_active);
-    if (incubating) {
-      title.textContent = "Incubation break";
-      body.textContent =
-        "Mandatory rest — entertainment stays blocked. Stretch or walk. Manage timers in CALT Desktop · Focus (Windows enforcer owns app kills).";
-    } else if (modeLc === "free" && (goalMet || g.reward_day || g.day_pass)) {
-      body.textContent =
-        "Odd redirect in free mode — reload CALT Gate on Edge. Distractions stay blocked; YouTube should work after today's unlock.";
-    } else if (modeLc === "free" && freeWin) {
-      body.textContent =
-        "Timed SoftLand free is active (not full daily goal). Distractions stay blocked. Reload CALT Gate if this page should not appear.";
-    } else if (goalMet && (modeLc === "study" || modeLc === "bible" || modeLc === "planning")) {
-      body.textContent =
-        "Daily focus goal is met on the server, but this tab still sees study rules — reload CALT Gate on Edge so mode updates to FREE. Distracted stay blocked.";
-    } else {
-      body.textContent =
-        "This tab was redirected. Control blocks in CALT Desktop · Focus. YouTube stays blocked until today's focus goal; distractions are always blocked.";
-    }
-  }
-  const mode = (browser.mode_label || browser.mode || "").toUpperCase();
-  const bits = ["Mode: " + (mode || "—")];
-  if ((g.incubation && g.incubation.active) || browser.incubation_active) bits.push("incubation");
-  if (g.locked) bits.push("games locked");
-  bits.push("tab-local lock");
-  if (g.desktop && g.desktop.enforcer_owns_kills) bits.push("enforcer on");
-  if (fromCache) bits.push("cached");
-  if (g.stale || g.degraded) bits.push("stale");
-  status.textContent = bits.join(" · ");
+  const offline = !g || g._offline || (g.degraded && g.productive_minutes == null);
+  const cached = fromCache || g?.stale || g?.degraded;
+  status.textContent = offline ? "Desktop offline" : cached ? "Saved status" : "Desktop connected";
+  status.className = offline || cached ? "" : "live";
   renderStats(g);
-  renderLinks(g.suggested_links);
+  renderLinks(g);
 }
 
 function parseBlockedHost() {
@@ -213,34 +135,29 @@ function parseBlockedHost() {
   }
 }
 
-function showRedirectDialog(parsed) {
-  const dlg = document.getElementById("redirectDialog");
-  const hostEl = document.getElementById("redirectHost");
-  const detailEl = document.getElementById("redirectDetail");
-  const btn = document.getElementById("redirectDismiss");
-  if (!dlg || !hostEl || !detailEl || !btn) return;
-  const host = parsed.host || "unknown site";
-  const from = parsed.from || "";
-  const why = parsed.why || "";
-  const until = parsed.until || "";
-  hostEl.textContent = host;
-  const whyLabel = why ? "Reason: " + why + ". " : "";
-  const untilLabel = until ? " Until: " + until + "." : "";
-  detailEl.textContent =
-    whyLabel +
-    "CALT SoftLand blocked this webpage. Your browser stayed open — open Focus to change SoftLand rules." +
-    untilLabel +
-    (from ? " Logged for your history." : "");
-  dlg.classList.remove("hidden");
-  btn.onclick = function () {
-    dlg.classList.add("hidden");
-  };
-}
-
-function reportLockedPageLoad() {
-  const parsed = parseBlockedHost();
-  showRedirectDialog(parsed);
-  // Study :8000 logging removed — Gate is native SoftLand only.
+function showRedirect() {
+  const {host, why, until} = parseBlockedHost();
+  document.getElementById("title").textContent = host || "This tab";
+  const reasons = new Map([
+    ["porn", "The adult content filter flagged this page."],
+    ["keyword", "This page matched a content filter."],
+    ["sensitive", "This site matched your sensitive site filter."],
+    ["morning_plan", "Your plan needed confirmation when this tab was opened."],
+    ["morning_bible", "Your Bible chapter was pending when this tab was opened."],
+    ["study", "Study rules restricted this site when you opened it."],
+    ["block_extra", "This site is on your block list."],
+    ["watch_list", "This site matched your watch list."],
+    ["not_listed", "This site was outside your allowed list."],
+    ["incubation", "Your break timer restricted entertainment."],
+    ["bedtime", "Your sleep schedule restricted this site."],
+    ["bible", "Your morning routine requires a Bible chapter first."],
+    ["plan", "Your morning routine requires a confirmed plan first."]
+  ]);
+  const end = new Date(until);
+  document.getElementById("body").textContent = (reasons.get(why) ||
+    "Gate redirected this tab. Site and content filters can still apply in free mode.") +
+    (Number.isFinite(end.getTime()) && end > new Date() ? " Timer ends at " +
+      end.toLocaleTimeString([], {hour:"numeric", minute:"2-digit"}) + "." : "");
 }
 
 function reopenUrl(host, from) {
@@ -282,7 +199,7 @@ function showAllowedUntil(untilMs) {
       tempCountdownTimer = null;
       if (btn) {
         btn.disabled = false;
-        btn.textContent = "Allow this site 60 sec";
+        btn.textContent = "Allow for 60 seconds";
       }
       setTempMsg("Temp allow expired — site will block again.", "");
       return;
@@ -319,8 +236,8 @@ async function sendExtMessage(msg) {
 async function initTempAllowUi() {
   const box = document.getElementById("tempAllowBox");
   const btn = document.getElementById("tempAllowBtn");
-  const label = document.getElementById("tempHostLabel");
-  if (!box || !btn || !label) return;
+
+  if (!box || !btn) return;
 
   const parsed = parseBlockedHost();
   const host = parsed.host;
@@ -330,7 +247,7 @@ async function initTempAllowUi() {
   }
 
   box.hidden = false;
-  label.textContent = host;
+
 
   // Local exclusion check (gate_policy.js loaded before this script).
   let excluded = false;
@@ -347,13 +264,13 @@ async function initTempAllowUi() {
   if (excluded) {
     btn.disabled = true;
     btn.classList.add("hidden");
-    setTempMsg("Watch / distraction / social sites can't be temporarily allowed.", "err");
+    setTempMsg("Temporary access is unavailable for this site.", "err");
     return;
   }
 
   btn.classList.remove("hidden");
   btn.disabled = false;
-  btn.textContent = "Allow this site 60 sec";
+  btn.textContent = "Allow for 60 seconds";
 
   try {
     const status = await sendExtMessage({ type: "TEMP_ALLOW_STATUS", host: host });
@@ -361,7 +278,7 @@ async function initTempAllowUi() {
       btn.disabled = true;
       btn.classList.add("hidden");
       setTempMsg(
-        status.error || "Watch / distraction / social sites can't be temporarily allowed.",
+        status.error || "Temporary access is unavailable for this site.",
         "err",
       );
       return;
@@ -394,15 +311,26 @@ async function initTempAllowUi() {
 }
 
 async function refresh() {
-  // Native-first: ask SW gateCache (populated by get_softland_doc). No Study :8000.
+  // Native-first: ask SW to refresh gateCache from calt_msg_host when visible, else read cached.
+  const msgType = typeof document !== "undefined" && document.hidden ? "GET_GATE" : "REFRESH_GATE";
   try {
-    const resp = await sendExtMessage({ type: "GET_GATE" });
+    const resp = await sendExtMessage({ type: msgType });
     if (resp && resp.gateCache) {
       applyGate(resp.gateCache, Boolean(resp.gateCache.stale || resp.gateCache.degraded));
       return;
     }
   } catch (err) {
-    /* fall through */
+    if (msgType !== "GET_GATE") {
+      try {
+        const resp2 = await sendExtMessage({ type: "GET_GATE" });
+        if (resp2 && resp2.gateCache) {
+          applyGate(resp2.gateCache, true);
+          return;
+        }
+      } catch (e2) {
+        /* fall through */
+      }
+    }
   }
   const api = extRuntime();
   if (api && api.storage && api.storage.local) {
@@ -424,4 +352,4 @@ async function refresh() {
 refresh();
 setInterval(refresh, 8000);
 initTempAllowUi();
-reportLockedPageLoad();
+showRedirect();

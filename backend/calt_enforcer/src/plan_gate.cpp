@@ -8,6 +8,7 @@
 
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 namespace {
@@ -18,6 +19,34 @@ std::string IsoLocalNow() {
   char buf[40];
   snprintf(buf, sizeof(buf), "%04u-%02u-%02uT%02u:%02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour,
            st.wMinute, st.wSecond);
+  return buf;
+}
+
+/** Planner rows are stored and listed as UTC wall time (`...Z`). */
+std::string IsoUtcNow() {
+  SYSTEMTIME st;
+  GetSystemTime(&st);
+  char buf[40];
+  snprintf(buf, sizeof(buf), "%04u-%02u-%02uT%02u:%02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour,
+           st.wMinute, st.wSecond);
+  return buf;
+}
+
+/** `YYYY-MM-DDTHH:MM:SS` UTC → local wall time, the clock SoftLand's free_until uses. */
+std::string UtcIsoToLocalIso(const std::string& utc) {
+  if (utc.size() < 19) return utc;
+  SYSTEMTIME u{};
+  u.wYear = (WORD)atoi(utc.c_str());
+  u.wMonth = (WORD)atoi(utc.c_str() + 5);
+  u.wDay = (WORD)atoi(utc.c_str() + 8);
+  u.wHour = (WORD)atoi(utc.c_str() + 11);
+  u.wMinute = (WORD)atoi(utc.c_str() + 14);
+  u.wSecond = (WORD)atoi(utc.c_str() + 17);
+  SYSTEMTIME l{};
+  if (!SystemTimeToTzSpecificLocalTime(nullptr, &u, &l)) return utc;
+  char buf[40];
+  snprintf(buf, sizeof(buf), "%04u-%02u-%02uT%02u:%02u:%02u", l.wYear, l.wMonth, l.wDay, l.wHour,
+           l.wMinute, l.wSecond);
   return buf;
 }
 
@@ -48,7 +77,11 @@ bool Contains(const std::string& hay, const char* needle) {
   return hay.find(needle) != std::string::npos;
 }
 
-/** Map category/title → free | study | none (routine/food: no SoftLand mutate). */
+/**
+ * Map category/title → free | study | none.
+ * free: sites open and Arm kills pause until the block ends (lunch, breaks, free time).
+ * study: SoftLand blocks distractions. none: routine block, default rules apply.
+ */
 std::string GateModeForBlock(const std::string& category, const std::string& title) {
   const std::string c = Lower(category);
   const std::string t = Lower(title);
@@ -56,13 +89,16 @@ std::string GateModeForBlock(const std::string& category, const std::string& tit
       Contains(t, "psalm"))
     return "study";
   if (c == "study" || c == "coursework" || c == "work" || Contains(t, "scaler")) return "study";
-  if (c == "break" || c == "free" || c == "reward" || Contains(t, "free time") ||
-      Contains(t, "freetime") || c == "leisure" || c == "rest" || c == "downtime")
-    return "free";
-  if (c == "food" || Contains(t, "breakfast") || Contains(t, "lunch") || Contains(t, "dinner") ||
-      Contains(t, "meal"))
-    return "none";
   if (Contains(t, "sleep") || Contains(t, "get ready to sleep")) return "study";
+  if (c == "break" || c == "free" || c == "reward" || Contains(t, "free time") ||
+      Contains(t, "freetime") || c == "leisure" || c == "rest" || c == "downtime" ||
+      c == "relax" || c == "buffer" || Contains(t, "relax") || Contains(t, "break") ||
+      Contains(t, "chill") || c == "gaming" || c == "game" || c == "play" ||
+      Contains(t, "gaming") || Contains(t, "play game") || Contains(t, "video game"))
+    return "free";
+  if (c == "food" || c == "meal" || Contains(t, "breakfast") || Contains(t, "lunch") ||
+      Contains(t, "dinner") || Contains(t, "meal") || Contains(t, "snack"))
+    return "free";
   return "none";
 }
 
@@ -301,7 +337,7 @@ bool ApplyActivePlanToSoftland(const std::wstring& behaviorDir, int userId) {
 
   const std::string now = IsoLocalNow();
   ActiveBlock block;
-  const bool has = FindActiveBlock(userId, now, &block);
+  const bool has = FindActiveBlock(userId, IsoUtcNow(), &block);
 
   std::string prevPlan;
   {
@@ -328,10 +364,7 @@ bool ApplyActivePlanToSoftland(const std::wstring& behaviorDir, int userId) {
     }
   } else {
     const std::string mode = GateModeForBlock(block.category, block.title);
-    const std::string until = NormIso(block.end_at).empty() ? block.end_at : NormIso(block.end_at);
-    // Prefer full end_at string as stored if already ISO-ish
-    std::string untilStore = block.end_at;
-    if (untilStore.size() > 19) untilStore = NormIso(untilStore);
+    const std::string untilStore = UtcIsoToLocalIso(NormIso(block.end_at));
 
     std::string planJson =
         std::string("{\"id\":") + std::to_string(block.id) + ",\"mode\":\"" + mode +

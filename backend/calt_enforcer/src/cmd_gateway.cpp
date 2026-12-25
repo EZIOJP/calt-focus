@@ -5,6 +5,7 @@
 #include "device_block.h"
 #include "life_content.h"
 #include "plan_gate.h"
+#include "reading_goal.h"
 #include "policy_db.h"
 #include "productivity_export.h"
 #include "productivity_store.h"
@@ -497,6 +498,16 @@ std::string HandleOp(const std::string& op, const std::string& payload,
 
   if (op == "status.snapshot" || op.empty()) return "";
 
+  if (op == "reading_goal.status") return ReadingGoalCommand("status", 0, extraOut);
+  if (op == "reading_goal.start") return ReadingGoalCommand("start", 0, extraOut);
+  if (op == "reading_goal.stop") return ReadingGoalCommand("stop", 0, extraOut);
+  if (op == "reading_goal.set_minutes") {
+    int minutes = 0;
+    if (!JsonGetInt(payload, "minutes", &minutes) || minutes < 0 || minutes > 1440)
+      return "bad_payload";
+    return ReadingGoalCommand("set_minutes", minutes, extraOut);
+  }
+
   // Arm / SoftLand master / device-block wait for free day or day pass.
   // SoftLand site/schedule/mode: free day OR morning ritual cleared (bible + plan if required).
   // Plan/routines: open during initial planning of a new day, and on a free day.
@@ -590,15 +601,16 @@ std::string HandleOp(const std::string& op, const std::string& payload,
     return "";
   }
   if (op == "quinn.get") {
+    // Default OFF (local Qwen is not woken for appeals until the user turns them on).
     std::ifstream in((behaviorDir + L"\\quinn_dashboard.json").c_str(), std::ios::binary);
-    bool en = true;
+    bool en = false;
     if (in) {
       std::ostringstream ss;
       ss << in.rdbuf();
       std::string body = ss.str();
-      if (body.find("\"appeals_enabled\":false") != std::string::npos ||
-          body.find("\"appeals_enabled\": false") != std::string::npos) {
-        en = false;
+      if (!body.empty()) {
+        en = body.find("\"appeals_enabled\":false") == std::string::npos &&
+             body.find("\"appeals_enabled\": false") == std::string::npos;
       }
     }
     if (extraOut) {
@@ -607,7 +619,17 @@ std::string HandleOp(const std::string& op, const std::string& payload,
     return "";
   }
   if (op == "softland.set_bedtime") {
-    return DayLoopSetBedtime(behaviorDir, payload);
+    const std::string err = DayLoopSetBedtime(behaviorDir, payload);
+    if (!err.empty()) return err;
+    // Keep the calendar in step with the saved sleep window (next two weeks).
+    ProductivitySoftland s;
+    if (ProductivityLoadSoftland(s)) {
+      std::string bed, wake;
+      JsonGetString(s.document_json, "bedtime_hm", &bed);
+      JsonGetString(s.document_json, "wake_hm", &wake);
+      if (ProductivitySleepApply(1, "", 14, bed, wake) > 0) PublishPlanBlocksMirror(behaviorDir);
+    }
+    return "";
   }
   if (op == "softland.emergency_winddown") {
     return DayLoopEmergencyWinddown(behaviorDir, payload);
@@ -619,6 +641,9 @@ std::string HandleOp(const std::string& op, const std::string& payload,
   }
   if (op == "game.session.stop") {
     return GameSessionStop(behaviorDir, extraOut);
+  }
+  if (op == "game.rules.sync") {
+    return GameRulesSync(behaviorDir, payload, extraOut);
   }
   if (op == "plan.import_from_date") {
     int userId = 1;
@@ -813,9 +838,11 @@ std::string HandleOp(const std::string& op, const std::string& payload,
     if (!JsonGetRaw(payload, key, &raw)) return "bad_payload";
     if (!RawJsonAcceptable(raw, '{', 16 * 1024)) return "bad_payload";
     std::string keptAft, keptEve;
+    int previousMinutes = 0;
     if (op == "softland.patch_goals") {
       std::string oldGoals;
       if (JsonGetRaw(s.document_json, "goals", &oldGoals)) {
+        JsonGetInt(oldGoals, "daily_focus_minutes", &previousMinutes);
         JsonGetString(oldGoals, "bible_afternoon_for_date", &keptAft);
         JsonGetString(oldGoals, "bible_evening_for_date", &keptEve);
       }
@@ -840,6 +867,7 @@ std::string HandleOp(const std::string& op, const std::string& payload,
       keepDate("bible_afternoon_for_date", keptAft);
       keepDate("bible_evening_for_date", keptEve);
       if (!ProductivityReplaceJsonValue(s.document_json, "goals", goals)) return "policy_key_missing";
+      DayLoopReconcileFocusTarget(s, behaviorDir, previousMinutes);
     }
     return SaveAndPublish(s, behaviorDir);
   }
@@ -1210,6 +1238,42 @@ std::string HandleOp(const std::string& op, const std::string& payload,
     JsonGetString(payload, "date", &date);
     JsonGetBool(payload, "skip_overlaps", &skip);
     int n = ProductivityRoutineApply(userId, date, skip);
+    if (n < 0) return "store_save_failed";
+    // Sleep window rides along with "Apply to today" so the calendar always shows it.
+    int sleepN = 0;
+    {
+      ProductivitySoftland s;
+      std::string bed, wake;
+      if (ProductivityLoadSoftland(s)) {
+        JsonGetString(s.document_json, "bedtime_hm", &bed);
+        JsonGetString(s.document_json, "wake_hm", &wake);
+        const int r = ProductivitySleepApply(userId, date, 1, bed, wake);
+        if (r > 0) sleepN = r;
+      }
+    }
+    PublishPlanBlocksMirror(behaviorDir);
+    if (extraOut)
+      *extraOut = ",\"created\":" + std::to_string(n) + ",\"sleep_created\":" + std::to_string(sleepN);
+    return "";
+  }
+  if (op == "plan.sleep_apply") {
+    // Not a study-plan edit: only writes category "sleep" rows (excluded from planned minutes),
+    // so it is intentionally not behind the confirmed-plan free-day lock.
+    int userId = 1, days = 14;
+    std::string date, bed, wake;
+    JsonGetInt(payload, "user_id", &userId);
+    if (userId <= 0) userId = 1;
+    JsonGetInt(payload, "days", &days);
+    JsonGetString(payload, "date", &date);
+    JsonGetString(payload, "bedtime_hm", &bed);
+    JsonGetString(payload, "wake_hm", &wake);
+    if (bed.empty() || wake.empty()) {
+      ProductivitySoftland s;
+      if (!ProductivityLoadSoftland(s)) return "store_load_failed";
+      if (bed.empty()) JsonGetString(s.document_json, "bedtime_hm", &bed);
+      if (wake.empty()) JsonGetString(s.document_json, "wake_hm", &wake);
+    }
+    const int n = ProductivitySleepApply(userId, date, days, bed, wake);
     if (n < 0) return "store_save_failed";
     PublishPlanBlocksMirror(behaviorDir);
     if (extraOut) *extraOut = ",\"created\":" + std::to_string(n);
@@ -1749,6 +1813,38 @@ void CmdGatewayStopBackground() {
   InterlockedExchange(&gGatewayAlive, 0);
 }
 
+std::string CmdGatewayHandleRequestJson(const std::string& req,
+                                        const std::wstring& behaviorDir) {
+  std::string op, id;
+  JsonGetString(req, "op", &op);
+  JsonGetString(req, "id", &id);
+  std::string payload = ExtractPayload(req);
+  std::string extra;
+  std::string err;
+  ProductivitySoftland s;
+  ProductivityGatewayMeta meta;
+  {
+    // Never hold the store lock across pipe I/O — only around SoT work.
+    ProductivityLockGuard lock;
+    err = HandleOp(op, payload, behaviorDir, &extra);
+    ProductivityLoadSoftland(s);
+    ProductivityLoadMeta(meta);
+  }
+  InterlockedExchange(&gGatewayLastOkTick, (LONG)GetTickCount());
+
+  std::string freeJs = s.free_until.empty() ? "null" : ("\"" + s.free_until + "\"");
+  std::string incJs = s.incubation_until.empty() ? "null" : ("\"" + s.incubation_until + "\"");
+  if (err.empty()) {
+    return std::string("{\"ok\":true,\"id\":\"") + id + "\",\"gateway_seq\":" +
+           std::to_string(meta.gateway_seq) + ",\"as_of\":\"" + IsoLocalNow() +
+           "\",\"softland_enabled\":" + (s.softland_enabled ? "true" : "false") +
+           ",\"free_until\":" + freeJs + ",\"incubation_until\":" + incJs +
+           ",\"reward_day_active\":" + (s.reward_day_active ? "true" : "false") +
+           ",\"earned_ledger_seconds\":" + std::to_string(s.earned_ledger_seconds) + extra + "}";
+  }
+  return std::string("{\"ok\":false,\"id\":\"") + id + "\",\"error\":\"" + err + "\"}";
+}
+
 void CmdGatewayPoll(const std::wstring& behaviorDir) {
   // Serve every connected pool slot. Keep multiple listeners armed so Focus +
   // status probes + calendar overlay never starve on ERROR_PIPE_BUSY.
@@ -1800,36 +1896,7 @@ void CmdGatewayPoll(const std::wstring& behaviorDir) {
     }
     buf[read] = 0;
     std::string req(buf, read);
-    std::string op, id;
-    JsonGetString(req, "op", &op);
-    JsonGetString(req, "id", &id);
-    std::string payload = ExtractPayload(req);
-    std::string extra;
-    std::string err;
-    ProductivitySoftland s;
-    ProductivityGatewayMeta meta;
-    {
-      // Never hold the store lock across pipe I/O — only around SoT work.
-      ProductivityLockGuard lock;
-      err = HandleOp(op, payload, behaviorDir, &extra);
-      ProductivityLoadSoftland(s);
-      ProductivityLoadMeta(meta);
-    }
-    InterlockedExchange(&gGatewayLastOkTick, (LONG)GetTickCount());
-
-    std::string freeJs = s.free_until.empty() ? "null" : ("\"" + s.free_until + "\"");
-    std::string incJs = s.incubation_until.empty() ? "null" : ("\"" + s.incubation_until + "\"");
-    std::string out;
-    if (err.empty()) {
-      out = std::string("{\"ok\":true,\"id\":\"") + id + "\",\"gateway_seq\":" +
-            std::to_string(meta.gateway_seq) + ",\"as_of\":\"" + IsoLocalNow() +
-            "\",\"softland_enabled\":" + (s.softland_enabled ? "true" : "false") +
-            ",\"free_until\":" + freeJs + ",\"incubation_until\":" + incJs +
-            ",\"reward_day_active\":" + (s.reward_day_active ? "true" : "false") +
-            ",\"earned_ledger_seconds\":" + std::to_string(s.earned_ledger_seconds) + extra + "}";
-    } else {
-      out = std::string("{\"ok\":false,\"id\":\"") + id + "\",\"error\":\"" + err + "\"}";
-    }
+    std::string out = CmdGatewayHandleRequestJson(req, behaviorDir);
 
     DWORD written = 0;
     WriteFile(pipe, out.data(), (DWORD)out.size(), &written, nullptr);

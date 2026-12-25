@@ -1,4 +1,5 @@
 #include "app_limits.h"
+#include "reading_goal.h"
 
 #include "kill.h"
 #include "softland_publish.h"
@@ -20,6 +21,7 @@ namespace {
 struct Rule {
   std::string exe;
   int daily_minutes = 0;
+  bool reading_required = false;
 };
 
 struct Span {
@@ -275,6 +277,8 @@ bool ParseRules(const std::string& body, bool* enabled, std::vector<Rule>* rules
       return false;
     }
     int minutes = (int)JsonInt64Near(obj, "daily_minutes", 0);
+    bool readingRequired = false;
+    JsonBoolAt(obj, "reading_required", &readingRequired);
     if (minutes < 1 || minutes > 1440) {
       if (err) *err = "bad_minutes";
       return false;
@@ -283,11 +287,12 @@ bool ParseRules(const std::string& body, bool* enabled, std::vector<Rule>* rules
     for (auto& r : *rules) {
       if (r.exe == exe) {
         r.daily_minutes = minutes;
+        r.reading_required = readingRequired;
         replaced = true;
         break;
       }
     }
-    if (!replaced) rules->push_back(Rule{exe, minutes});
+    if (!replaced) rules->push_back(Rule{exe, minutes, readingRequired});
     if (rules->size() > 32) {
       if (err) *err = "too_many";
       return false;
@@ -423,13 +428,14 @@ std::map<std::string, long long> UsageMsForRules(const std::wstring& dbPath, con
 }
 
 std::string RenderDoc(bool enabled, const std::vector<Rule>& rules,
-                      const std::map<std::string, long long>& usedMs) {
+                      const std::map<std::string, long long>& usedMs, bool readingMet) {
   std::ostringstream o;
   o << "{\"schema_version\":1,\"enabled\":" << (enabled ? "true" : "false") << ",\"date\":\""
     << LocalDateStr() << "\",\"updated_at\":\"" << IsoLocalNow() << "\",\"limits\":[";
   for (size_t i = 0; i < rules.size(); ++i) {
     if (i) o << ",";
-    o << "{\"exe\":\"" << rules[i].exe << "\",\"daily_minutes\":" << rules[i].daily_minutes << "}";
+    o << "{\"exe\":\"" << rules[i].exe << "\",\"daily_minutes\":" << rules[i].daily_minutes
+      << ",\"reading_required\":" << (rules[i].reading_required ? "true" : "false") << "}";
   }
   o << "],\"usage\":[";
   for (size_t i = 0; i < rules.size(); ++i) {
@@ -441,11 +447,13 @@ std::string RenderDoc(bool enabled, const std::vector<Rule>& rules,
     long long usedSec = ms / 1000LL;
     if (usedSec < 0) usedSec = 0;
     bool over = usedSec >= limitSec;
+    const bool readingLocked = rules[i].reading_required && !readingMet;
     long long remain = over ? 0 : (limitSec - usedSec);
     o << "{\"exe\":\"" << rules[i].exe << "\",\"daily_minutes\":" << rules[i].daily_minutes
       << ",\"used_seconds\":" << usedSec << ",\"limit_seconds\":" << limitSec
       << ",\"remaining_seconds\":" << remain << ",\"over_limit\":" << (over ? "true" : "false")
-      << ",\"blocked\":" << ((enabled && over) ? "true" : "false") << "}";
+      << ",\"reading_locked\":" << (readingLocked ? "true" : "false")
+      << ",\"blocked\":" << ((enabled && (over || readingLocked)) ? "true" : "false") << "}";
   }
   o << "]}";
   return o.str();
@@ -469,6 +477,7 @@ struct Evaluated {
   std::map<std::string, long long> usedMs;
   std::string json;
   bool ok = false;
+  bool reading_met = false;
 };
 
 Evaluated Evaluate(const std::wstring& dbPath, const std::wstring& behaviorDir, bool enabled,
@@ -485,7 +494,11 @@ Evaluated Evaluate(const std::wstring& dbPath, const std::wstring& behaviorDir, 
   if (now > dayEnd) now = dayEnd;
   LiveFg live = ReadLiveFg(behaviorDir);
   ev.usedMs = UsageMsForRules(ResolveDb(dbPath, behaviorDir), rules, live, dayStart, dayEnd, now);
-  ev.json = RenderDoc(enabled, rules, ev.usedMs);
+  if (enabled && std::any_of(rules.begin(), rules.end(), [](const Rule& rule) {
+        return rule.reading_required;
+      }))
+    ReadingGoalCommand("status", 0, nullptr, &ev.reading_met);
+  ev.json = RenderDoc(enabled, rules, ev.usedMs, ev.reading_met);
   ev.ok = true;
   return ev;
 }
@@ -539,12 +552,13 @@ AppLimitTickResult TickAppTimeLimits(const std::wstring& dbPath, const std::wstr
     long long ms = 0;
     auto it = ev.usedMs.find(r.exe);
     if (it != ev.usedMs.end()) ms = it->second;
-    if (ms / 1000LL >= (long long)r.daily_minutes * 60LL) {
+    if ((r.reading_required && !ev.reading_met) ||
+        ms / 1000LL >= (long long)r.daily_minutes * 60LL) {
       targets.emplace_back(r.exe.begin(), r.exe.end());
     }
   }
   if (targets.empty()) return result;
-  KillResult kr = KillMatchingExes(targets, L"today's time is up.");
+  KillResult kr = KillMatchingExes(targets, L"An app limit or reading goal is active.");
   result.killed = kr.killed;
   result.last_exe = kr.last_exe;
   result.last_pid = kr.last_pid;

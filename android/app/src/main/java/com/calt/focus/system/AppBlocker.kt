@@ -1,6 +1,5 @@
 package com.calt.focus.system
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -36,6 +35,7 @@ object AppBlocker {
     private const val KEY_UNTIL = "until"
     private const val KEY_SYNC_MS = "sync_ms"
     private const val KEY_BLOCKS = "offline_blocks"
+    private const val KEY_DAY = "offline_day"
 
     val profileNames = listOf("focus", "bible", "bedtime", "strict", "free")
 
@@ -69,7 +69,7 @@ object AppBlocker {
         "com.myntra.android",
     )
 
-    private val neverBlockPackages = setOf(
+    private val neverBlockPackages = ScreenTimeTracker.neverBlockedPackages + setOf(
         "com.calt.focus",
         "com.android.settings",
         "com.android.systemui",
@@ -93,6 +93,7 @@ object AppBlocker {
 
     fun setEnabled(ctx: Context, enabled: Boolean) {
         prefs(ctx).edit().putBoolean(KEY_ENABLED, enabled).apply()
+        reconcile(ctx)
         SharedRulesStore.touchBlocker(ctx)
     }
 
@@ -182,25 +183,28 @@ object AppBlocker {
                 )
             }
             ed.putString(KEY_BLOCKS, arr.toString())
+            ed.putString(KEY_DAY, today)
             SharedRulesStore.touchPlanBlocks(ctx)
         }
         ed.apply()
     }
 
     fun exportOfflineBlocksJson(ctx: Context): JSONArray {
+        if (prefs(ctx).getString(KEY_DAY, null) != LocalDate.now().toString()) return JSONArray()
         val raw = prefs(ctx).getString(KEY_BLOCKS, null) ?: return JSONArray()
         return runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
     }
 
     fun importOfflineBlocksJson(ctx: Context, arr: JSONArray) {
-        prefs(ctx).edit().putString(KEY_BLOCKS, arr.toString()).apply()
+        prefs(ctx).edit().putString(KEY_BLOCKS, arr.toString())
+            .putString(KEY_DAY, LocalDate.now().toString()).apply()
     }
 
     fun currentMode(ctx: Context): Triple<String, String, String> {
         val p = prefs(ctx)
         val syncMs = p.getLong(KEY_SYNC_MS, 0L)
         val ageMin = (System.currentTimeMillis() - syncMs) / 60_000L
-        if (syncMs > 0L && ageMin <= 20) {
+        if (syncMs > 0L && ageMin in 0..20) {
             return Triple(
                 p.getString(KEY_PROFILE, "free").orEmpty().ifBlank { "free" },
                 p.getString(KEY_TITLE, "").orEmpty(),
@@ -208,6 +212,7 @@ object AppBlocker {
             )
         }
         // Offline fallback: evaluate cached today's timetable blocks
+        if (p.getString(KEY_DAY, null) != LocalDate.now().toString()) return Triple("free", "", "")
         val now = LocalTime.now()
         val nowMin = now.hour * 60 + now.minute
         val raw = p.getString(KEY_BLOCKS, null)
@@ -246,7 +251,7 @@ object AppBlocker {
         if (packageName.isBlank() || packageName in neverBlockPackages) return BlockerDecision(false)
         val (profile, title, until) = currentMode(ctx)
         val blockedSet = blockedPackagesFor(ctx, profile)
-        val shouldBlock = packageName in blockedSet
+        val shouldBlock = profile != "free" && packageName in blockedSet
         return BlockerDecision(
             blocked = shouldBlock,
             mode = profile,
@@ -255,20 +260,27 @@ object AppBlocker {
         )
     }
 
-    fun isAccessibilityEnabled(ctx: Context): Boolean {
-        val enabled = Settings.Secure.getString(
-            ctx.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-        ).orEmpty()
-        val target = ComponentName(ctx, CaltBlockerService::class.java).flattenToString()
-        val shortTarget = "${ctx.packageName}/${CaltBlockerService::class.java.name}"
-        return enabled.split(':').any { it.equals(target, ignoreCase = true) || it.equals(shortTarget, ignoreCase = true) }
+    val running = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    fun ready(ctx: Context) = Settings.canDrawOverlays(ctx) && ScreenTimeTracker.hasUsagePermission(ctx)
+
+    fun reconcile(ctx: Context) {
+        val service = Intent(ctx, UsageBlockerService::class.java)
+        if (!isEnabled(ctx) || !ready(ctx)) {
+            ctx.stopService(service)
+        } else if (!running.value) {
+            // Background sync can update rules without permission to start a service.
+            // MainActivity retries when the user returns.
+            runCatching { ctx.startForegroundService(service) }
+        }
     }
 
-    fun openAccessibilitySettings(ctx: Context) {
-        ctx.startActivity(
-            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+    fun setup(ctx: Context) {
+        if (!ScreenTimeTracker.hasUsagePermission(ctx)) return ScreenTimeTracker.openUsageSettings(ctx)
+        if (Settings.canDrawOverlays(ctx)) return reconcile(ctx)
+        val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+        runCatching { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { openAppInfo(ctx) }
     }
 
     fun openAppInfo(ctx: Context) {

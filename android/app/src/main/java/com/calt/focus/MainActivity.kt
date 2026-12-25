@@ -69,6 +69,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,6 +87,7 @@ import com.calt.focus.ui.screens.AssistantScreen
 import com.calt.focus.ui.screens.LocalAiScreen
 import com.calt.focus.ui.screens.BibleScreen
 import com.calt.focus.ui.screens.DashboardScreen
+import com.calt.focus.ui.screens.FigureVoiceHub
 import com.calt.focus.ui.screens.HubSettingsScreen
 import com.calt.focus.ui.screens.JournalScreen
 import com.calt.focus.ui.screens.NotesScreen
@@ -113,6 +115,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        com.calt.focus.system.AppBlocker.reconcile(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -135,6 +142,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun CaltFocusApp(vm: CaltFocusViewModel = viewModel()) {
     val state by vm.ui.collectAsState()
+    SideEffect { FigureVoiceHub.config = state.hubConfig }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current

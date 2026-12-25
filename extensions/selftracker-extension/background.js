@@ -818,7 +818,11 @@ async function enforceDistractionRedirects() {
   return;
 }
 
+/** Permanent hard-off (user decision, 2026-11-30): no Jarvis captions or toasts. */
+var JARVIS_HARD_OFF = true;
+
 function broadcastJarvisLine(kind) {
+  if (JARVIS_HARD_OFF) return;
   var now = Date.now();
   // Gate enforce runs ~every 4s — do not restart the toast on every sweep.
   if (now - lastRuleJarvisAt < (GATE_ALERT_GAP_MS || 45000)) return;
@@ -847,7 +851,7 @@ async function pollCaltTabCommand() {
     var r = await fetch(CALT_TAB_CMD_URL + "?consume=1", { cache: "no-store" });
     if (!r.ok) return;
     var data = await r.json();
-    if (data && data.jarvis && data.jarvis.text) {
+    if (!JARVIS_HARD_OFF && data && data.jarvis && data.jarvis.text) {
       var t = String(data.jarvis.text).trim();
       if (t) {
         lastJarvisLine = t;
@@ -880,6 +884,7 @@ async function pollCaltTabCommand() {
 }
 
 function broadcastJarvisCaption(text) {
+  if (JARVIS_HARD_OFF) return;
   try {
     extAPI.tabs.query({ active: true, currentWindow: true }, function (tabs) {
       if (!tabs || !tabs[0] || tabs[0].id == null) return;
@@ -1226,8 +1231,12 @@ extAPI.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "GET_GATE") {
-    sendResponse({ gateCache, redirectsEnabled, domains: DISTRACTION_DOMAINS });
-    return false;
+    const cacheStale = !gateCache || !lastGateFetchAt || Date.now() - lastGateFetchAt > 5000;
+    const ready = cacheStale ? pollDistractionGate({ force: true, enforce: false }) : Promise.resolve();
+    ready
+      .then(() => sendResponse({ gateCache, redirectsEnabled, domains: DISTRACTION_DOMAINS }))
+      .catch(() => sendResponse({ gateCache, redirectsEnabled, domains: DISTRACTION_DOMAINS }));
+    return true;
   }
 
   if (msg.type === "SET_REDIRECTS") {
@@ -1336,3 +1345,55 @@ extAPI.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   return false;
 });
+
+// --- Extension crash & error log (storage ring buffer + calt_msg_host extension_crashes.jsonl) ---
+(function () {
+  var _crashLastAt = Object.create(null);
+  function recordExtCrash(kind, err, extra) {
+    try {
+      var msg =
+        err && typeof err === "object"
+          ? String(err.message || err.reason || err)
+          : String(err || "");
+      var stack = err && err.stack ? String(err.stack).slice(0, 1200) : "";
+      var key = String(kind || "error") + "|" + msg.slice(0, 120);
+      var now = Date.now();
+      if (_crashLastAt[key] && now - _crashLastAt[key] < 15000) return;
+      _crashLastAt[key] = now;
+      var entry = {
+        type: "log_ext_crash",
+        ts: new Date(now).toISOString(),
+        ext: "selftracker",
+        ver: (extAPI.runtime && extAPI.runtime.getManifest && extAPI.runtime.getManifest().version) || "",
+        kind: String(kind || "error"),
+        message: msg.slice(0, 500),
+        stack: stack,
+        extra: extra || null,
+      };
+      try {
+        extAPI.storage.local.get({ ext_crash_log: [] }, function (res) {
+          var list = Array.isArray(res && res.ext_crash_log) ? res.ext_crash_log : [];
+          list.push(entry);
+          if (list.length > 50) list = list.slice(list.length - 50);
+          extAPI.storage.local.set({ ext_crash_log: list });
+        });
+      } catch (e1) {}
+      try {
+        if (extAPI.runtime && typeof extAPI.runtime.sendNativeMessage === "function") {
+          extAPI.runtime.sendNativeMessage("com.calt.msg_host", entry, function () {
+            void (extAPI.runtime && extAPI.runtime.lastError);
+          });
+        }
+      } catch (e2) {}
+    } catch (e3) {}
+  }
+  self.addEventListener("error", function (ev) {
+    recordExtCrash("sw_error", ev && (ev.error || ev.message), {
+      file: ev && ev.filename,
+      line: ev && ev.lineno,
+    });
+  });
+  self.addEventListener("unhandledrejection", function (ev) {
+    recordExtCrash("sw_unhandledrejection", ev && ev.reason);
+  });
+})();

@@ -45,6 +45,15 @@ data class FocusNow(
     val bibleAfternoon: Boolean,
     val bibleEvening: Boolean,
     val blockerProfile: String = "",
+    val readingGoal: ReadingGoal? = null,
+)
+
+data class ReadingGoal(
+    val day: String,
+    val minutes: Int,
+    val targetMinutes: Int,
+    val timerRunning: Boolean,
+    val met: Boolean,
 )
 
 /** Today's Bible chapters from the PC devotion plan (from /api/focus/bible). */

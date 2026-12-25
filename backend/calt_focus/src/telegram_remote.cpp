@@ -2,6 +2,7 @@
 
 #include "enforcer_cmd.h"
 #include "llm_http_proxy.h"
+#include "openjarvis_ctrl.h"
 #include "paths.h"
 #include "pc_apps.h"
 #include "pc_power.h"
@@ -246,7 +247,7 @@ std::string CmdHelp(bool allowPower) {
          "shutdown CONFIRM · shutdown 5m CONFIRM · shutdown 120 CONFIRM\n"
          "shutdown cancel\n";
   }
-  h += "Arm is not remote. Free text → OpenJarvis (if allow_chat).";
+  h += "Arm is not remote. Free-text chat is permanently disabled (Jarvis off).";
   return h;
 }
 
@@ -500,6 +501,8 @@ std::string CmdPass() {
 }
 
 std::string CmdBrief() {
+  // Jarvis is permanently off: brief = plain status line, no LLM call.
+  if (kOpenJarvisHardOff) return CmdStatus();
   // Prefer OpenJarvis one-shot; fall back to status line.
   const std::string body =
       "{\"model\":\"qwen3.5:4b\",\"messages\":["
@@ -529,6 +532,8 @@ std::string CmdBrief() {
 }
 
 std::string CmdChat(const std::string& user) {
+  // Jarvis free-text chat is permanently off (kOpenJarvisHardOff). No LLM call.
+  if (kOpenJarvisHardOff) return "Jarvis chat is permanently disabled. Type help for commands.";
   const std::string body =
       "{\"model\":\"qwen3.5:4b\",\"messages\":["
       "{\"role\":\"system\",\"content\":\"You are Jarvis for CALT Focus. Short answers. "

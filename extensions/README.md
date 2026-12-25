@@ -29,3 +29,9 @@ powershell -File scripts\build_extension_workers.ps1
 ```
 
 Edit `background.js` / `gate_policy.js` / `telemetry.js` — **not** `service_worker.js` (generated).
+
+## Local content checks and Gate availability
+
+Gate 1.1.29 uses browser language detection on a bounded sample of page text. Inspect mode shows the detected language. The multilingual rules in multilingual.js run even if a page mixes languages. They look for repeated explicit terms with nearby viewing or download terms. These are heuristics, not a trained adult-content model. Existing allow, appeal and scoring rules still apply. Rebuild with node scripts/build.mjs from calt-gate-extension. Test with npm test.
+
+SelfTracker 1.5.32 uses the management permission to check CALT Gate. A confirmed disabled installation starts a 60-second warning. Re-enabling Gate cancels it. If still disabled, normal windows in that profile close. Unsaved changes may be lost. Absent Gate, an unavailable management API, or disabling SelfTracker itself cannot trigger that protection. The extension does not manage other browser profiles. Rebuild with node build.cjs and run node --test gate_guard.test.cjs in selftracker-extension. Reload both unpacked extensions after changes and approve the management permission when prompted.

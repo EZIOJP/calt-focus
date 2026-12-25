@@ -4,7 +4,6 @@
   var inspectToggle = document.getElementById("inspectToggle");
   var api = typeof chrome !== "undefined" && chrome.runtime ? chrome : browser;
   var inspectOn = false;
-  var quinnOn = true;
   var secretClicks = 0;
   var secretTimer = null;
 
@@ -24,14 +23,23 @@
       bits.push("incubation");
     }
     if (g.reward_day) bits.push("reward day");
-    else if (g.day_unlimited) bits.push("goal met");
+    if (typeof g.daily_goal_minutes === "number") {
+      var goal = g.daily_goal_minutes;
+      var focused = g.productive_minutes;
+      bits.push(goal > 0 ? "Daily goal " + goal + " min" : "Daily goal off (0 min)");
+      if (typeof focused === "number") {
+        bits.push(focused + " min focused");
+        if (goal > 0) bits.push(focused >= goal ? "Target reached" : (goal - focused) + " min remaining");
+      }
+    } else bits.push("Goal unavailable");
+    if (g.scheduled_study) bits.push(g.scheduled_study.minutes + " min scheduled");
     if (g.stale || g.degraded) bits.push("stale");
     var desk = g.desktop || {};
     if (desk.enforcer_owns_kills) bits.push("enforcer on");
     inspectOn = Boolean(res && res.inspectMode);
     if (inspectOn) bits.push("INSPECT");
-    if (typeof res.quinnEnabled === "boolean") quinnOn = res.quinnEnabled;
-    bits.push(quinnOn ? "Quinn ON" : "Quinn OFF");
+    // Quinn / Qwen is permanently off (gate_policy.js QWEN_HARD_OFF). Nothing to toggle.
+    bits.push("Quinn disabled");
     var html = bits.join(" · ");
     if (res && res.nativeHostOk === false) {
       html =
@@ -41,10 +49,6 @@
       html =
         '<div class="warn">Incubation — entertainment blocked. Open CALT Desktop · Focus.</div>' +
         html;
-    }
-    if (!quinnOn) {
-      html +=
-        '<div class="warn" style="margin-top:6px">Quinn OFF — turn on in Focus Home. SoftLand still blocks; appeals stay closed.</div>';
     }
     status.innerHTML = html;
     inspectHint.className = inspectOn ? "inspect on" : "inspect";

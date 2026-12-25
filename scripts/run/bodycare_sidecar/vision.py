@@ -12,6 +12,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from gaze import measure, eye_offset, match
+from posture import ChairContext, HydrationCue, PostureEvidence, leg_pose, visible
 from calibration import CalibrationStore, Ema
 
 
@@ -86,7 +88,7 @@ class VisionEngine:
         self._roll_e = Ema(0.35)
         self._attn_e = Ema(0.3)
         self._post_e = Ema(0.3)
-        self._stand_score_e = Ema(0.35)
+        self._stand_score_e = Ema(0.16)
         self._blink = BlinkRateTracker()
         self._ear_e = Ema(0.4)
         self._last_hint = "unknown"
@@ -96,6 +98,9 @@ class VisionEngine:
         import mediapipe as mp
 
         self._mp = mp
+        self.chairs = ChairContext(mp)
+        self.evidence = PostureEvidence()
+        self.hydration = HydrationCue()
         self._face = mp.solutions.face_mesh.FaceMesh(
             static_image_mode=False,
             max_num_faces=1,
@@ -112,6 +117,7 @@ class VisionEngine:
         )
 
     def close(self) -> None:
+        self.chairs.close()
         if self._face:
             self._face.close()
         if self._pose:
@@ -122,11 +128,33 @@ class VisionEngine:
         frame_bgr: np.ndarray,
         calibrate: bool = False,
         calibrate_posture: str | None = None,
+        preview: bool = False,
     ) -> dict[str, Any]:
         h, w = frame_bgr.shape[:2]
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         face_res = self._face.process(rgb) if self._face else None
         pose_res = self._pose.process(rgb) if self._pose else None
+        pose = pose_res.pose_landmarks.landmark if pose_res and pose_res.pose_landmarks else None
+        world = pose_res.pose_world_landmarks.landmark if pose_res and pose_res.pose_world_landmarks else None
+        legs = leg_pose(pose, world)
+        chair = self.chairs.check(rgb, pose)
+        self.preview_frame = None
+        if preview:
+            def point(p):
+                return [round(p.x * w, 2), round(p.y * h, 2), round(p.z * w, 2)]
+
+            faces = face_res.multi_face_landmarks if face_res else None
+            self.preview_frame = {
+                "width": w, "height": h,
+                "face": [point(p) for p in faces[0].landmark] if faces else [],
+                "body": [point(p) if visible(p) else None
+                         for p in pose] if pose else [],
+                "chair": chair if self.chairs.detector else None,
+                "chairVisible": bool(self.chairs.boxes),
+                "objects": self.chairs.preview_objects(rgb, pose),
+                "gestures": self.chairs.hands(rgb),
+                "hint": "unknown", "reason": "Face out of view",
+            }
 
         sample: dict[str, Any] = {
             "present": False,
@@ -152,6 +180,17 @@ class VisionEngine:
         }
 
         if not face_res or not face_res.multi_face_landmarks:
+            # Keep visible leg evidence when the user turns away from the lens.
+            tracked = bool(pose and visible(pose[11]) and visible(pose[12]))
+            hint, reason = self.evidence.resolve(
+                "unknown", legs if tracked else "unknown", chair, None, time.monotonic(), pose)
+            sample.update(present=tracked, sit_stand_hint=hint, posture_score=None,
+                          attention_pct=None, blink_rate=None, gaze_strength=None,
+                          yaw=None, pitch=None, roll=None)
+            if self.preview_frame is not None:
+                self.preview_frame.update(hint=hint, reason=reason if tracked else "Out of view")
+            self._stand_score_e.reset()
+            self._last_hint = "unknown"
             return sample
 
         lm = face_res.multi_face_landmarks[0].landmark
@@ -196,40 +235,40 @@ class VisionEngine:
         ear = self._ear_e.update(ear_raw) or ear_raw
         sample["ear"] = round(float(ear), 3)
 
-        if calibrate:
-            self.cal.ingest_neutral(yaw_s, pitch_s, roll_s, face_width, ear=float(ear))
-
         before_blinks = self._blink.events
         blink_rate = self._blink.update(float(ear), self.cal.data.get("ear0"))
         sample["blink_rate"] = round(blink_rate, 1)
         sample["blink_just_now"] = self._blink.events > before_blinks
-        # Soften attention when eyes closed mid-blink
-        if self._blink.was_closed:
-            ear_for_attn = 0.12
-        else:
-            ear_for_attn = float(ear)
+        eyes = [None,None]
+        if len(lm) >= 478 and not self._blink.was_closed:
+            for i, corners in enumerate((left_eye,right_eye)):
+                if _ear(corners) >= .16:
+                    eyes[i] = eye_offset(pt(468+5*i), corners)
+        if calibrate and any(eyes):
+            self.cal.ingest_neutral(yaw_s, pitch_s, roll_s, face_width, ear=float(ear))
+        gaze = measure(eyes, self.cal.data, calibrate)
+        ref = self.cal.data
+        profiles = ref.get("profiles", {})
+        if profiles and not calibrate:
+            best = match(eyes,profiles,yaw_s,pitch_s)
+            if best:
+                sample["screen"], gaze, ref = best
+            else:
+                gaze = None
+        sample["gaze_strength"] = gaze
+        sample["gaze_status"] = ("Eyes unclear" if not any(eyes) else
+                                 "Uncertain" if profiles and gaze is None else
+                                 "Calibrate gaze" if gaze is None else
+                                 "Both eyes" if all(eyes) else "One eye")
 
-        # Gaze strength: iris relative to eye corners (simple)
-        left_iris = pt(468) if len(lm) > 468 else (left_eye[0] + left_eye[3]) * 0.5
-        right_iris = pt(473) if len(lm) > 473 else (right_eye[0] + right_eye[3]) * 0.5
-
-        def gaze_one(iris: np.ndarray, corners: list[np.ndarray]) -> float:
-            mid = (corners[0] + corners[3]) * 0.5
-            span = max(float(np.linalg.norm(corners[0][:2] - corners[3][:2])), 1.0)
-            return float(1.0 - min(1.0, np.linalg.norm(iris[:2] - mid[:2]) / (0.35 * span)))
-
-        gaze = (gaze_one(left_iris, left_eye) + gaze_one(right_iris, right_eye)) * 0.5
-        sample["gaze_strength"] = round(gaze, 3)
-
-        yaw0 = float(self.cal.data.get("yaw0") or 0)
-        pitch0 = float(self.cal.data.get("pitch0") or 0)
+        yaw0 = float(ref.get("yaw0") or 0)
+        pitch0 = float(ref.get("pitch0") or 0)
         dy = abs(yaw_s - yaw0)
         dp = abs(pitch_s - pitch0)
-        attn = max(0.0, 100.0 - dy * 2.2 - dp * 2.5) * (0.55 + 0.45 * gaze)
-        if ear_for_attn < 0.16:
+        attn = max(0.0, 100.0 - dy * 2.2 - dp * 2.5) * (0.55 + 0.45 * gaze) if gaze is not None else 0.0
+        if ear < 0.16:
             attn *= 0.4
-        attn_s = self._attn_e.update(attn) or attn
-        sample["attention_pct"] = round(float(np.clip(attn_s, 0, 100)), 1)
+        sample["attention_pct"] = round(self._attn_e.update(attn), 1) if gaze is not None else None
 
         # Distance proxy: calibrated face width / current (larger face → closer → higher proxy)
         fw0 = self.cal.data.get("face_width0")
@@ -242,7 +281,6 @@ class VisionEngine:
         neck_angle = None
         torso_angle = None
         shoulder_y_n: float | None = None
-        hip_ratio_hint: str | None = None
         if pose_res and pose_res.pose_landmarks:
             pl = pose_res.pose_landmarks.landmark
             mp_pose = self._mp.solutions.pose.PoseLandmark
@@ -258,23 +296,15 @@ class VisionEngine:
             nose_p = ppt(mp_pose.NOSE)
             mid_sh = (l_sh + r_sh) * 0.5
             mid_hip = (l_hip + r_hip) * 0.5
-            shoulder_y_n = float(mid_sh[1] / max(float(h), 1.0))
-            sample["shoulder_y"] = round(shoulder_y_n, 4)
-
-            neck_angle = _angle_deg(nose_p, mid_sh, mid_hip)
-            torso_vec = mid_sh[:2] - mid_hip[:2]
-            torso_angle = float(abs(90.0 - abs(math.degrees(math.atan2(torso_vec[1], torso_vec[0])))))
-            sample["neck_angle"] = round(neck_angle, 1)
-            sample["torso_angle"] = round(torso_angle, 1)
-
-            # Hip fallback only when hips look in-frame (visible + below shoulders).
-            l_vis = float(getattr(pl[mp_pose.LEFT_HIP], "visibility", 0) or 0)
-            r_vis = float(getattr(pl[mp_pose.RIGHT_HIP], "visibility", 0) or 0)
-            sh_w = float(np.linalg.norm(l_sh[:2] - r_sh[:2]))
-            torso_h = float(abs(mid_sh[1] - mid_hip[1]))
-            if l_vis > 0.55 and r_vis > 0.55 and sh_w > 1 and mid_hip[1] > mid_sh[1]:
-                ratio = torso_h / sh_w
-                hip_ratio_hint = "sit" if ratio < 1.35 else "stand"
+            if visible(pl[11]) and visible(pl[12]):
+                shoulder_y_n = float(mid_sh[1] / max(float(h), 1.0))
+                sample["shoulder_y"] = round(shoulder_y_n, 4)
+                if visible(pl[23]) and visible(pl[24]):
+                    neck_angle = _angle_deg(nose_p, mid_sh, mid_hip)
+                    torso_vec = mid_sh[:2] - mid_hip[:2]
+                    torso_angle = float(abs(90.0 - abs(math.degrees(math.atan2(torso_vec[1], torso_vec[0])))))
+                    sample["neck_angle"] = round(neck_angle, 1)
+                    sample["torso_angle"] = round(torso_angle, 1)
 
         if calibrate_posture in ("sit", "stand"):
             self.cal.ingest_posture(
@@ -290,11 +320,20 @@ class VisionEngine:
             shoulder_y_n=shoulder_y_n,
             face_width=face_width,
             ipd=ipd,
-            hip_hint=hip_ratio_hint,
+            chair=chair,
         )
+        sit_stand, reason = self.evidence.resolve(
+            sit_stand, legs, chair, stand_score, time.monotonic(), pose)
+        if self.preview_frame is not None:
+            self.preview_frame.update(hint=sit_stand, reason=reason)
         sample["sit_stand_hint"] = sit_stand
         sample["sit_stand_score"] = round(stand_score, 3) if stand_score is not None else None
         sample["sit_stand_ready"] = self.cal.sit_stand_ready()
+        sample["chair_aligned"] = bool(chair)
+        sample["drink_vessel_visible"] = bool(self.chairs.drink_boxes)
+        sample["water_sip_detected"] = self.hydration.update(
+            self.chairs.drink_boxes, pose, time.monotonic()
+        )
 
         # Posture score: high is good. Penalize chin-down (pitch) + forward neck.
         pitch_pen = max(0.0, (pitch_s - pitch0) - 6.0) * 3.0
@@ -315,55 +354,68 @@ class VisionEngine:
         shoulder_y_n: float | None,
         face_width: float,
         ipd: float,
-        hip_hint: str | None,
+        chair: bool,
     ) -> tuple[str, float | None]:
-        """Upper-body sit/stand from calibrated Y + face scale; hip only as tie-break.
-
-        Standing typically moves nose/shoulders upward in frame (smaller Y) and/or
-        shrinks face/IPD when the user steps back. Dual calibration is required for
-        a confident label; otherwise return unknown (or weak hip fallback).
-        """
+        """Compare calibrated baselines with limited chair support."""
         d = self.cal.data
-        sit_n = int(d.get("sit_samples") or 0)
-        stand_n = int(d.get("stand_samples") or 0)
         y_sit = d.get("sit_nose_y")
         y_stand = d.get("stand_nose_y")
 
-        if sit_n >= 6 and stand_n >= 6 and y_sit is not None and y_stand is not None:
+        if self.cal.sit_stand_ready() and y_sit is not None and y_stand is not None:
             dist_sit = abs(nose_y_n - float(y_sit)) * 1.0
             dist_stand = abs(nose_y_n - float(y_stand)) * 1.0
 
             sh_sit = d.get("sit_shoulder_y")
             sh_stand = d.get("stand_shoulder_y")
+            if shoulder_y_n is None and abs(y_sit-y_stand) < .04:
+                self._stand_score_e.reset()
+                self._last_hint = "unknown"
+                return "unknown", None
             if shoulder_y_n is not None and sh_sit is not None and sh_stand is not None:
                 dist_sit += abs(shoulder_y_n - float(sh_sit)) * 0.85
                 dist_stand += abs(shoulder_y_n - float(sh_stand)) * 0.85
+                if self.cal.separated_by_shoulders():
+                    gap = shoulder_y_n - nose_y_n
+                    dist_sit += 3 * abs(gap - (sh_sit - y_sit))
+                    dist_stand += 3 * abs(gap - (sh_stand - y_stand))
 
             fw_sit = d.get("sit_face_width")
             fw_stand = d.get("stand_face_width")
             if face_width > 0 and fw_sit and fw_stand:
                 # Normalize face-width delta by sit baseline so units match Y space.
                 scale = max(float(fw_sit), 1.0)
-                dist_sit += abs(face_width - float(fw_sit)) / scale * 0.55
-                dist_stand += abs(face_width - float(fw_stand)) / scale * 0.55
+                dist_sit += min(.05, abs(face_width - float(fw_sit)) / scale * .35)
+                dist_stand += min(.05, abs(face_width - float(fw_stand)) / scale * .35)
 
             ipd_sit = d.get("sit_ipd")
             ipd_stand = d.get("stand_ipd")
             if ipd > 0 and ipd_sit and ipd_stand:
                 scale_i = max(float(ipd_sit), 1.0)
-                dist_sit += abs(ipd - float(ipd_sit)) / scale_i * 0.35
-                dist_stand += abs(ipd - float(ipd_stand)) / scale_i * 0.35
+                dist_sit += min(.04, abs(ipd - float(ipd_sit)) / scale_i * .25)
+                dist_stand += min(.04, abs(ipd - float(ipd_stand)) / scale_i * .25)
 
-            # Hip ratio: small weight only when visible.
-            if hip_hint == "sit":
-                dist_sit *= 0.9
-            elif hip_hint == "stand":
-                dist_stand *= 0.9
+            if chair and dist_sit < dist_stand and dist_sit < .25:
+                dist_sit *= .85
 
-            total = dist_sit + dist_stand
-            # stand_score 0=sit .. 1=stand
-            raw = float(dist_sit / total) if total > 1e-6 else 0.5
-            stand_score = self._stand_score_e.update(raw) or raw
+            # Compare the margin to the distance between the two references.
+            # A shared change in camera distance should not erase that margin.
+            separation = abs(y_sit-y_stand)
+            if shoulder_y_n is not None and sh_sit is not None and sh_stand is not None:
+                separation += .85*abs(sh_sit-sh_stand)
+                if self.cal.separated_by_shoulders():
+                    separation += 3*abs((sh_sit-y_sit)-(sh_stand-y_stand))
+            raw = max(0., min(1., .5 + (dist_sit-dist_stand)/(2*max(.18,separation))))
+            if min(dist_sit, dist_stand) > 0.30:
+                self._last_hint = "unknown"
+                self._stand_score_e.reset()
+                return "unknown", raw
+            # Smooth detector jitter before applying the uncertainty band.
+            # A sustained midpoint still becomes unknown, never a timed guess.
+            stand_score = self._stand_score_e.update(raw)
+            assert stand_score is not None
+            if 0.40 < stand_score < 0.60:
+                self._last_hint = "unknown"
+                return "unknown", stand_score
 
             # Hysteresis: stick to last label near the middle.
             if self._last_hint == "stand":
@@ -374,26 +426,5 @@ class VisionEngine:
                 hint = "stand" if stand_score >= 0.5 else "sit"
             self._last_hint = hint
             return hint, float(stand_score)
-
-        # Sit-only: treat a clear upward jump (ΔY) or face shrink as stand.
-        if sit_n >= 6 and y_sit is not None:
-            dy = float(y_sit) - nose_y_n  # positive → nose higher in frame
-            fw_sit = d.get("sit_face_width")
-            shrink = 0.0
-            if fw_sit and face_width > 0:
-                shrink = (float(fw_sit) - face_width) / max(float(fw_sit), 1.0)
-            score = float(np.clip(dy / 0.08 + shrink * 0.8, 0.0, 1.0))
-            stand_score = self._stand_score_e.update(score) or score
-            if stand_score >= 0.55:
-                self._last_hint = "stand"
-                return "stand", float(stand_score)
-            if stand_score <= 0.35:
-                self._last_hint = "sit"
-                return "sit", float(stand_score)
-            return self._last_hint if self._last_hint != "unknown" else "sit", float(stand_score)
-
-        if hip_hint in ("sit", "stand"):
-            self._last_hint = hip_hint
-            return hip_hint, None
 
         return "unknown", None

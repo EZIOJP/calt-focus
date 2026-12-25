@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "CALT Shadow Logger",
+  "version": "0.1.0",
+  "description": "Log-only embedding gate shadow classifications. Never blocks or writes tracked_sessions.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA510W2b66yDel8S7VFEkAqSANrRlbHxAVIWHRrdagkUYGLbQr7kpeqnMse84qu2vsBKdXj7HBpRRjoH1LT5JYnNRmscKwTmr94YF2INSp09GYmVtwLCpdiRe+w7874n0q2jr00whypMEtY7SkP2Rr8vaNqQ/j8NyZwW9Td+z+ZUTox2uEjXSTtnbmE5tjEmo0QPZ86AtDUK+lWpVMs3EQFmDH9ZCzeGWudGTOI7fyc32XvlCKpQ+Ofi2mFJ3/5UJpYatnGLZEekxbAm8n+CxM3L7vW/ihPTboCVVqSB624E2/WjODfnP4mMBl1CBS4N0Cd1EjNLd/Exo/r+507bwd+wIDAQAB",
+  "permissions": [
+    "tabs",
+    "webNavigation",
+    "idle",
+    "offscreen",
+    "storage",
+    "nativeMessaging"
+  ],
+  "host_permissions": [],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["content-youtube.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  }
+}

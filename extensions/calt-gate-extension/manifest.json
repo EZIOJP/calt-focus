@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CALT Gate (blocker)",
-  "version": "1.1.23",
+  "version": "1.1.35",
   "description": "Site SoftLand for CALT Focus via calt_msg_host (C++). DNR + locked page. Study :8000 optional debug only.",
   "permissions": [
     "storage",
@@ -29,6 +29,7 @@
       ],
       "js": [
         "gate_policy.js",
+        "multilingual.js",
         "content_score.js",
         "content_v2.js"
       ],

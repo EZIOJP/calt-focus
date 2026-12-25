@@ -1,11 +1,11 @@
 #include "webview_host.h"
 #include "enforcer_cmd.h"
 #include "llm_http_proxy.h"
+#include "local_bible.h"
 #include "openjarvis_ctrl.h"
 #include "paths.h"
 #include "pc_apps.h"
 #include "pc_power.h"
-#include "sync_host_ctrl.h"
 #include "telegram_remote.h"
 
 #include <WebView2.h>
@@ -48,6 +48,21 @@ bool IsAllowedFocusUri(const wchar_t* uri) {
     prefix += host;
     const size_t n = prefix.size();
     if (_wcsnicmp(uri, prefix.c_str(), static_cast<int>(n)) != 0) {
+      continue;
+    }
+    const wchar_t c = uri[n];
+    if (c == L'\0' || c == L'/' || c == L'?' || c == L'#') {
+      return true;
+    }
+  }
+  // Allow embedded local sharp-volta MathCanvas Studio (:8080) inside Focus WebView2.
+  static const wchar_t* kLocalPrefixes[] = {
+      L"http://127.0.0.1:8080",
+      L"http://localhost:8080",
+  };
+  for (const wchar_t* lp : kLocalPrefixes) {
+    const size_t n = wcslen(lp);
+    if (_wcsnicmp(uri, lp, static_cast<int>(n)) != 0) {
       continue;
     }
     const wchar_t c = uri[n];
@@ -377,18 +392,24 @@ class EnforcerCmdQueue {
       }
       std::string resp;
       std::string out;
-      // plan.overlay can be 50–100KB+; a hard 4s cap made FE fall back to sleep-only.
-      unsigned timeoutMs = job.timeoutMs;
-      if (job.op == "plan.overlay" && timeoutMs < 12000) timeoutMs = 12000;
-      if (job.op.rfind("bible.devotion.", 0) == 0 && timeoutMs < 15000) timeoutMs = 15000;
-      if (!EnforcerSendCommand(job.req, resp, timeoutMs)) {
-        out = std::string("{\"type\":\"enforcer_cmd_result\",\"ok\":false,\"id\":\"") +
-              job.id + "\",\"error\":\"enforcer_unreachable\"}";
-      } else if (!resp.empty() && resp[0] == '{') {
-        out = std::string("{\"type\":\"enforcer_cmd_result\",") + resp.substr(1);
+      if (LocalBibleCanHandle(job.op)) {
+        // Bible & Journal run directly inside calt_focus (same SQLite SoT + behavior mirrors)
+        // so reading, devotion notes/prayers, and completion always work even with enforcer stopped.
+        out = LocalBibleHandleCommand(job.op, job.id, job.req);
       } else {
-        out = std::string("{\"type\":\"enforcer_cmd_result\",\"ok\":false,\"id\":\"") +
-              job.id + "\",\"error\":\"bad_response\"}";
+        // plan.overlay can be 50–100KB+; a hard 4s cap made FE fall back to sleep-only.
+        unsigned timeoutMs = job.timeoutMs;
+        if (job.op == "plan.overlay" && timeoutMs < 12000) timeoutMs = 12000;
+        if (job.op.rfind("bible.devotion.", 0) == 0 && timeoutMs < 15000) timeoutMs = 15000;
+        if (!EnforcerSendCommand(job.req, resp, timeoutMs)) {
+          out = std::string("{\"type\":\"enforcer_cmd_result\",\"ok\":false,\"id\":\"") +
+                job.id + "\",\"error\":\"enforcer_unreachable\"}";
+        } else if (!resp.empty() && resp[0] == '{') {
+          out = std::string("{\"type\":\"enforcer_cmd_result\",") + resp.substr(1);
+        } else {
+          out = std::string("{\"type\":\"enforcer_cmd_result\",\"ok\":false,\"id\":\"") +
+                job.id + "\",\"error\":\"bad_response\"}";
+        }
       }
       // WebView2 COM must run on the UI thread — posting from this worker was
       // silently dropping results so the calendar FE timed out after send_ok.
@@ -474,11 +495,12 @@ class NewWindowHandler : public ICoreWebView2NewWindowRequestedEventHandler {
   std::atomic<ULONG> ref_{1};
 };
 
-class MsgHandler : public ICoreWebView2WebMessageReceivedEventHandler {
+class MsgHandler final : public ICoreWebView2WebMessageReceivedEventHandler {
  public:
   explicit MsgHandler(HWND shellHwnd) : shell_hwnd_(shellHwnd) {
     if (shellHwnd) gEnforcerUiHwnd = shellHwnd;
   }
+  ~MsgHandler() { StopBodyCamera(); }
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
     if (!ppv) return E_POINTER;
     if (riid == IID_IUnknown || riid == IID_ICoreWebView2WebMessageReceivedEventHandler) {
@@ -537,6 +559,30 @@ class MsgHandler : public ICoreWebView2WebMessageReceivedEventHandler {
           out << line << "\n";
         }
       }
+      return S_OK;
+    }
+
+    std::string messageType;
+    GrabJsonQuoted(msg, "type", &messageType);
+    if (messageType == "bodycare_camera") {
+      LPWSTR source = nullptr;
+      const std::wstring trustedPrefix = L"https://calt.app/";
+      const bool trusted = SUCCEEDED(args->get_Source(&source)) && source &&
+                           std::wstring(source).rfind(trustedPrefix, 0) == 0;
+      if (source) FreeWvStr(source);
+      if (!trusted) return S_OK;
+      std::string action;
+      GrabJsonQuoted(msg, "action", &action);
+      const char* error = nullptr;
+      if (action == "start") error = StartBodyCamera();
+      else if (action == "stop") {
+        if (body_camera_process_) StopBodyCamera();
+        else error = "This camera session was started outside CALT. Stop it from its launcher.";
+      }
+      else error = "Unknown camera action.";
+      std::string reply = "{\"type\":\"bodycare_camera_result\",\"ok\":";
+      reply += error ? "false,\"error\":\"" + std::string(error) + "\"}" : "true}";
+      sender->PostWebMessageAsJson(WidenUtf8(reply).c_str());
       return S_OK;
     }
 
@@ -972,34 +1018,16 @@ class MsgHandler : public ICoreWebView2WebMessageReceivedEventHandler {
       return S_OK;
     }
 
-    // {"type":"sync_host","id":"...","op":"status|start|stop","v":1}
-    // start/stop can take a few seconds — reply off the UI thread so FE does not hit timeout.
+    // Legacy CALT Sync receiver removed (ZeppBridge pulling is the only watch path).
     if (msg.find("\"sync_host\"") != std::string::npos) {
       std::string id, op;
       GrabJsonQuoted(msg, "id", &id);
       GrabJsonQuoted(msg, "op", &op);
       if (op.empty()) op = "status";
-
-      sender->AddRef();
-      std::thread([sender, id, op]() {
-        bool actionOk = true;
-        std::string actionErr;
-        if (op == "start")
-          actionOk = SyncHostStart(&actionErr);
-        else if (op == "stop")
-          actionOk = SyncHostStop(&actionErr);
-
-        SyncHostStatus st = SyncHostProbe();
-        if (!actionErr.empty()) st.error = actionErr;
-        std::string core = SyncHostStatusJson(st);
-        size_t brace = core.find('{');
-        std::string inner =
-            brace == std::string::npos ? "\"running\":false}" : core.substr(brace + 1);
-        std::string body = std::string("{\"type\":\"sync_host_result\",\"ok\":") +
-                           (actionOk ? "true" : "false") + ",\"id\":\"" + JsonEscapeUtf8(id) +
-                           "\",\"op\":\"" + JsonEscapeUtf8(op) + "\"," + inner;
-        PostEnforcerResultToUi(sender, WidenUtf8(body));
-      }).detach();
+      std::string body = "{\"type\":\"sync_host_result\",\"ok\":false,\"id\":\"" +
+                         JsonEscapeUtf8(id) + "\",\"op\":\"" + JsonEscapeUtf8(op) +
+                         "\",\"running\":false,\"error\":\"removed\"}";
+      sender->PostWebMessageAsJson(WidenUtf8(body).c_str());
       return S_OK;
     }
 
@@ -1091,6 +1119,60 @@ class MsgHandler : public ICoreWebView2WebMessageReceivedEventHandler {
   }
 
  private:
+  void StopBodyCamera() {
+    if (body_camera_job_) CloseHandle(body_camera_job_);
+    if (body_camera_process_) {
+      if (WaitForSingleObject(body_camera_process_, 500) == WAIT_OBJECT_0)
+        DeleteFileW((DataBehaviorDir() + L"\\body_care.json").c_str());
+      CloseHandle(body_camera_process_);
+    }
+    body_camera_job_ = nullptr;
+    body_camera_process_ = nullptr;
+  }
+
+  const char* StartBodyCamera() {
+    if (body_camera_process_ && WaitForSingleObject(body_camera_process_, 0) == WAIT_TIMEOUT)
+      return nullptr;
+    StopBodyCamera();
+    const std::wstring folder = RepoRoot() + L"\\scripts\\run\\bodycare_sidecar";
+    const std::wstring python = folder + L"\\.venv\\Scripts\\python.exe";
+    const std::wstring script = folder + L"\\main.py";
+    if (GetFileAttributesW(python.c_str()) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES)
+      return "Camera setup is missing. Run the CALT body-care setup script once.";
+
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (!job) return "Could not prepare the camera process.";
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+      CloseHandle(job);
+      return "Could not manage the camera process.";
+    }
+    std::wstring command = L"\"" + python + L"\" \"" + script + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION proc{};
+    if (!CreateProcessW(python.c_str(), command.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, folder.c_str(), &startup, &proc)) {
+      CloseHandle(job);
+      return "Could not start the camera process.";
+    }
+    if (!AssignProcessToJobObject(job, proc.hProcess) || ResumeThread(proc.hThread) == DWORD(-1)) {
+      TerminateProcess(proc.hProcess, 1);
+      CloseHandle(proc.hThread);
+      CloseHandle(proc.hProcess);
+      CloseHandle(job);
+      return "Windows could not start the managed camera process.";
+    }
+    CloseHandle(proc.hThread);
+    body_camera_job_ = job;
+    body_camera_process_ = proc.hProcess;
+    return nullptr;
+  }
+
+  HANDLE body_camera_job_ = nullptr;
+  HANDLE body_camera_process_ = nullptr;
   HWND shell_hwnd_ = nullptr;
   std::atomic<ULONG> ref_{1};
 };

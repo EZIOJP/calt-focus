@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +54,7 @@ fun AppBlockerCard(
     val ctx = LocalContext.current
     var enabled by remember { mutableStateOf(AppBlocker.isEnabled(ctx)) }
     var pillOn by remember { mutableStateOf(com.calt.focus.system.FocusPillNotifier.isEnabled(ctx)) }
-    var a11yOn by remember { mutableStateOf(AppBlocker.isAccessibilityEnabled(ctx)) }
+    val running by AppBlocker.running.collectAsState()
     val activeProfile = (state.focusNow?.blockerProfile?.ifBlank { null }
         ?: AppBlocker.currentMode(ctx).first).lowercase()
     var editingProfile by remember { mutableStateOf(if (activeProfile in AppBlocker.profileNames) activeProfile else "focus") }
@@ -81,9 +82,14 @@ fun AppBlockerCard(
                     Text("Android App Blocker", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
                         "Timetable profile: ${AppBlocker.profileLabel(activeProfile).uppercase()} · " +
-                            if (blockingNow) "Blocking $activeCount apps" else "All apps unlocked",
+                            when {
+                                !enabled -> "Off"
+                                !running -> "Setup needed"
+                                blockingNow -> "Blocking $activeCount apps"
+                                else -> "All apps unlocked"
+                            },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (blockingNow && enabled && a11yOn) LimeAccent else MutedText,
+                        color = if (blockingNow && enabled && running) LimeAccent else MutedText,
                     )
                 }
                 Switch(
@@ -91,7 +97,6 @@ fun AppBlockerCard(
                     onCheckedChange = {
                         enabled = it
                         AppBlocker.setEnabled(ctx, it)
-                        a11yOn = AppBlocker.isAccessibilityEnabled(ctx)
                         onSyncProfiles()
                     },
                 )
@@ -99,7 +104,7 @@ fun AppBlockerCard(
 
             Text(
                 "Profiles switch automatically with your PC timetable (Focus, Bible, Bedtime, Strict, Free) and sync with the PC hub. " +
-                    "Uses Accessibility only to read the foreground app package name.",
+                    "Usage Access checks app names. Display over other apps lets CALT open the block screen. No screen content is read.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MutedText,
             )
@@ -153,30 +158,15 @@ fun AppBlockerCard(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = {
-                        AppBlocker.openAccessibilitySettings(ctx)
-                        a11yOn = AppBlocker.isAccessibilityEnabled(ctx)
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(if (a11yOn) "Accessibility: On" else "Enable Accessibility", fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = { AppBlocker.openAppInfo(ctx) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Allow restricted", fontSize = 12.sp)
-                }
-            }
-
-            if (!a11yOn) {
+            if (enabled && !running) {
                 Text(
-                    "If Android greys out the Accessibility switch, tap Allow restricted → ⋮ (top right) → Allow restricted settings, then enable CALT Focus App Blocker.",
+                    "Allow Usage Access and Display over other apps for CALT Focus, then return here. Keep Accessibility off.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFF59E0B),
                 )
+                OutlinedButton(onClick = { AppBlocker.setup(ctx) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Set up app blocking")
+                }
             }
 
             OutlinedButton(

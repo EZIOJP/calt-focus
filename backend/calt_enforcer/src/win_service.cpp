@@ -39,6 +39,7 @@ std::string gLastKillLine;
 std::string gLastKillExe;
 std::string gLastKillReason;
 FocusWatchState gFocusWatch;
+volatile LONG gLoopOwns = 0;
 
 std::string NarrowExe(const std::wstring& w) {
   if (w.empty()) return {};
@@ -131,7 +132,9 @@ void TickKills(const std::wstring& dbPath, EnforcerSnapshot& snapOut) {
       ProductivityLockGuard lock;
       const bool bedtime = DayLoopBedtimeActive();
       // Game Session naps Arm (and SoftLand free) for a timed gaming window.
-      pauseArm = !bedtime && (ProductivityFreeDayOpen() || DayLoopStudyFreeOpen() || GameSessionOpen());
+      // Free plan blocks (lunch, breaks, free time) pause Arm for the length of the block.
+      pauseArm = !bedtime && (ProductivityFreeDayOpen() || DayLoopStudyFreeOpen() || GameSessionOpen() ||
+                              DayLoopPlanFreeBlockOpen());
     }
     const bool willKill = !pauseArm && snap.armed && (snap.locked || snap.incubation);
     if (willKill) {
@@ -248,6 +251,7 @@ int RunEnforcerLoop(const std::wstring& dbPath, const std::wstring& lockPath, vo
   if (!AcquireOwnerMutex(&ownerMu, serviceSession) || !ownerMu) {
     return 2;  // another enforcer already owns tracking
   }
+  InterlockedExchange(&gLoopOwns, 1);
 
   ClaimOwnerLock(lockPath);
   // LocalSystem (Session 0) cannot see interactive FG — spawn user-session agent.
@@ -394,10 +398,13 @@ int RunEnforcerLoop(const std::wstring& dbPath, const std::wstring& lockPath, vo
   }
   ReleaseOwnerLock(lockPath);
   PublishStoppedStatus(dbPath, lastSnap);
+  InterlockedExchange(&gLoopOwns, 0);
   ReleaseMutex(ownerMu);
   CloseHandle(ownerMu);
   return 0;
 }
+
+bool EnforcerLoopIsOwner() { return InterlockedCompareExchange(&gLoopOwns, 0, 0) != 0; }
 
 VOID WINAPI ServiceMain(DWORD, LPWSTR*) {
   gStatusHandle = RegisterServiceCtrlHandlerW(L"CALTEnforcer", ServiceCtrl);

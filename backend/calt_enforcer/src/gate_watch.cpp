@@ -14,17 +14,24 @@
 
 namespace {
 
-// Match Study comms_health: Gate poll ~8–12s; MV3 sleep can stretch; dead at 3 min.
-constexpr double kDeadS = 180.0;
+// Gate alarm runs every 1 min; Chromium MV3 can throttle alarms when unfocused/idle.
+// 5 min catches a genuinely removed/disabled Gate without false-killing Edge.
+constexpr double kDeadS = 300.0;
 constexpr DWORD kStartupGraceMs = 90000;
-constexpr int kDeadStrikesNeeded = 2;
+constexpr int kDeadStrikesNeeded = 5;
 constexpr DWORD kCloseCooldownMs = 120000;
 /** After Edge relaunches, give Gate SW + msg_host time to write a fresh heartbeat. */
 constexpr DWORD kEdgeRecoveryGraceMs = 120000;
+/** After Windows resumes from sleep/hibernate, give Gate time to refresh heartbeat. */
+constexpr DWORD kWakeGraceMs = 120000;
+/** Wall-clock jump between consecutive ticks that indicates system sleep/wake. */
+constexpr ULONGLONG kSleepJump100Ns = 20ULL * 10000000ULL;  // 20 seconds
 
 DWORD gProcessStartMs = 0;
 int gDeadStrikes = 0;
 DWORD gLastCloseMs = 0;
+ULONGLONG gLastWall100Ns = 0;
+DWORD gWakeGraceUntilMs = 0;
 
 std::string ReadFileUtf8(const std::wstring& path) {
   std::ifstream in(path.c_str(), std::ios::binary);
@@ -84,6 +91,15 @@ bool FreeUntilActive(const std::string& free_until) {
   return u > IsoLocalNow();
 }
 
+ULONGLONG NowWall100Ns() {
+  FILETIME nowFt{};
+  GetSystemTimeAsFileTime(&nowFt);
+  ULARGE_INTEGER b{};
+  b.LowPart = nowFt.dwLowDateTime;
+  b.HighPart = nowFt.dwHighDateTime;
+  return b.QuadPart;
+}
+
 /** Age in seconds of ISO-Z heartbeat `at` field; negative if unparseable/missing. */
 double HeartbeatAgeS(const std::string& body) {
   std::string at;
@@ -97,18 +113,16 @@ double HeartbeatAgeS(const std::string& body) {
   st.wSecond = (WORD)atoi(at.c_str() + 17);
   FILETIME ft;
   if (!SystemTimeToFileTime(&st, &ft)) return -1.0;
-  FILETIME nowFt;
-  GetSystemTimeAsFileTime(&nowFt);
-  ULARGE_INTEGER a{}, b{};
+  ULARGE_INTEGER a{};
   a.LowPart = ft.dwLowDateTime;
   a.HighPart = ft.dwHighDateTime;
-  b.LowPart = nowFt.dwLowDateTime;
-  b.HighPart = nowFt.dwHighDateTime;
-  if (b.QuadPart < a.QuadPart) return 0.0;
-  return (double)(b.QuadPart - a.QuadPart) / 10000000.0;
+  ULONGLONG now = NowWall100Ns();
+  if (now < a.QuadPart) return 0.0;
+  return (double)(now - a.QuadPart) / 10000000.0;
 }
 
-void AppendGateCloseLog(const std::wstring& behaviorDir, int killed) {
+void AppendGateCloseLog(const std::wstring& behaviorDir, int killed, double hbAgeS,
+                        const std::string& hbSource) {
   std::wstring path = behaviorDir + L"\\enforcer_kills.log";
   FILE* f = nullptr;
 #if defined(_MSC_VER)
@@ -119,8 +133,11 @@ void AppendGateCloseLog(const std::wstring& behaviorDir, int killed) {
   if (!f) return;
   SYSTEMTIME st;
   GetLocalTime(&st);
-  fprintf(f, "%04u-%02u-%02u %02u:%02u:%02u gate_watch close msedge killed=%d\n", st.wYear,
-          st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, killed);
+  fprintf(f,
+          "%04u-%02u-%02u %02u:%02u:%02u gate_watch close msedge killed=%d hb_age_s=%.1f "
+          "hb_source=%s\n",
+          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, killed, hbAgeS,
+          hbSource.empty() ? "none" : hbSource.c_str());
   fclose(f);
 }
 
@@ -131,11 +148,7 @@ DWORD YoungestMsedgeAgeMs() {
   PROCESSENTRY32W pe{};
   pe.dwSize = sizeof(pe);
   DWORD youngest = MAXDWORD;
-  FILETIME nowFt{};
-  GetSystemTimeAsFileTime(&nowFt);
-  ULARGE_INTEGER now{};
-  now.LowPart = nowFt.dwLowDateTime;
-  now.HighPart = nowFt.dwHighDateTime;
+  ULONGLONG now = NowWall100Ns();
   if (Process32FirstW(snap, &pe)) {
     do {
       if (_wcsicmp(pe.szExeFile, L"msedge.exe") != 0) continue;
@@ -146,8 +159,8 @@ DWORD YoungestMsedgeAgeMs() {
         ULARGE_INTEGER c{};
         c.LowPart = create.dwLowDateTime;
         c.HighPart = create.dwHighDateTime;
-        if (now.QuadPart >= c.QuadPart) {
-          DWORD ageMs = (DWORD)((now.QuadPart - c.QuadPart) / 10000ULL);
+        if (now >= c.QuadPart) {
+          DWORD ageMs = (DWORD)((now - c.QuadPart) / 10000ULL);
           if (ageMs < youngest) youngest = ageMs;
         }
       }
@@ -162,7 +175,22 @@ DWORD YoungestMsedgeAgeMs() {
 
 GateWatchTickResult TickGateWatch(const std::wstring& behaviorDir) {
   GateWatchTickResult out;
-  if (gProcessStartMs == 0) gProcessStartMs = GetTickCount();
+  const DWORD nowMs = GetTickCount();
+  if (gProcessStartMs == 0) gProcessStartMs = nowMs;
+
+  // Detect sleep/hibernate resume via wall-clock jump and grant grace so Gate can ping.
+  const ULONGLONG wallNow = NowWall100Ns();
+  if (gLastWall100Ns != 0 && wallNow > gLastWall100Ns &&
+      (wallNow - gLastWall100Ns) > kSleepJump100Ns) {
+    gWakeGraceUntilMs = nowMs + kWakeGraceMs;
+    gDeadStrikes = 0;
+  }
+  gLastWall100Ns = wallNow;
+
+  if (gWakeGraceUntilMs != 0 && (int)(gWakeGraceUntilMs - nowMs) > 0) {
+    gDeadStrikes = 0;
+    return out;
+  }
 
   ProductivitySoftland soft;
   if (!ProductivityLoadSoftland(soft) || !soft.softland_enabled) {
@@ -175,7 +203,6 @@ GateWatchTickResult TickGateWatch(const std::wstring& behaviorDir) {
     return out;
   }
 
-  const DWORD nowMs = GetTickCount();
   if (nowMs - gProcessStartMs < kStartupGraceMs) {
     gDeadStrikes = 0;
     return out;
@@ -191,10 +218,9 @@ GateWatchTickResult TickGateWatch(const std::wstring& behaviorDir) {
     return out;
   }
 
-  // Stale heartbeat from a prior kill must not nuke a freshly opened Edge before Gate
-  // can connect to calt_msg_host and refresh gate_heartbeat.json.
+  // If Edge is not running, do not accumulate strikes; if freshly launched, give Gate time.
   const DWORD edgeAge = YoungestMsedgeAgeMs();
-  if (edgeAge != MAXDWORD && edgeAge < kEdgeRecoveryGraceMs) {
+  if (edgeAge == MAXDWORD || edgeAge < kEdgeRecoveryGraceMs) {
     gDeadStrikes = 0;
     out.strikes = 0;
     return out;
@@ -205,6 +231,8 @@ GateWatchTickResult TickGateWatch(const std::wstring& behaviorDir) {
   if (gDeadStrikes < kDeadStrikesNeeded) return out;
   if (gLastCloseMs && (nowMs - gLastCloseMs) < kCloseCooldownMs) return out;
 
+  std::string hbSource;
+  JsonStringNear(hb, "source", &hbSource);
   KillResult kr = KillMatchingExes({L"msedge.exe"}, L"Gate extension not running.");
   out.killed = kr.killed;
   out.last_exe = kr.last_exe;
@@ -212,7 +240,7 @@ GateWatchTickResult TickGateWatch(const std::wstring& behaviorDir) {
   if (kr.killed > 0) {
     gLastCloseMs = nowMs;
     gDeadStrikes = 0;
-    AppendGateCloseLog(behaviorDir, kr.killed);
+    AppendGateCloseLog(behaviorDir, kr.killed, age, hbSource);
   }
   return out;
 }

@@ -4,6 +4,7 @@
 #include <shellapi.h>
 
 #include <functional>
+#include <string>
 
 // Win32 NotifyIcon tray for calt_focus.
 
@@ -38,6 +39,12 @@ class TrayIcon {
   void SetOnUpdateStack(Callback cb) { on_update_stack_ = std::move(cb); }
   void SetOnApplyUpdate(Callback cb) { on_apply_update_ = std::move(cb); }
   void SetOnRestartEnforcer(Callback cb) { on_restart_enforcer_ = std::move(cb); }
+  void SetOnStopEnforcer(Callback cb) { on_stop_enforcer_ = std::move(cb); }
+  void SetOnDeployEnforcer(Callback cb) { on_deploy_enforcer_ = std::move(cb); }
+  void SetOnConsoleEnforcer(Callback cb) { on_console_enforcer_ = std::move(cb); }
+  void SetEnforcerStatusProvider(std::function<std::wstring()> fn) {
+    enforcer_status_fn_ = std::move(fn);
+  }
   void SetOnQuit(Callback cb) { on_quit_ = std::move(cb); }
 
   LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
@@ -58,6 +65,10 @@ class TrayIcon {
   static constexpr UINT ID_UPDATE_STACK = 4012;
   static constexpr UINT ID_APPLY_UPDATE = 4013;
   static constexpr UINT ID_RESTART_ENFORCER = 4014;
+  static constexpr UINT ID_STOP_ENFORCER = 4016;
+  static constexpr UINT ID_DEPLOY_ENFORCER = 4017;
+  static constexpr UINT ID_CONSOLE_ENFORCER = 4018;
+  static constexpr UINT ID_ENFORCER_STATUS = 4019;
   static constexpr UINT ID_QUIT = 4003;
 
  private:
@@ -81,5 +92,9 @@ class TrayIcon {
   Callback on_update_stack_;
   Callback on_apply_update_;
   Callback on_restart_enforcer_;
+  Callback on_stop_enforcer_;
+  Callback on_deploy_enforcer_;
+  Callback on_console_enforcer_;
+  std::function<std::wstring()> enforcer_status_fn_;
   Callback on_quit_;
 };

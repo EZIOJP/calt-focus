@@ -187,6 +187,25 @@ Daily budget per exe. While minutes remain, the app can run. When today's foregr
 | Add exe | Name + minutes | Local until Save | — | Time limit |
 | Save | Button | `app_limits.set` | `app_limits.cpp` kill when `used >= limit` | Time limit |
 
+### Reading goal
+
+In the Blocks board, select **Start reading**, then **Stop and save** to record
+the session. The target is 20 minutes per desktop calendar day. Finish the
+session before midnight to record it for that day.
+
+For a desktop app with a daily time limit, select **Read first**, turn on time
+limits, and save the Blocks board. CALT closes that app until the goal is met.
+Afterward its ordinary usage budget still applies. Arm and site rules continue
+to apply independently. The Android dashboard reads the desktop goal through
+its existing phone hub connection without using Accessibility.
+
+The phone hub accepts `POST /api/goals/reading/webhook` from the PC itself.
+Set `CALT_READING_WEBHOOK_TOKEN` in the phone hub's environment before starting
+it. Send that value in the `Authorization: Bearer …` header and a JSON body
+such as `{"minutes":20}`. Each delivery replaces today's external total.
+The displayed total is the higher of the timer and external totals, so two
+sources reporting the same reading do not double-count it.
+
 Mirror: `behavior/app_limits.json`. Live open window: `behavior/fg_live.json` (tracker, so the budget does not wait for a session flush).
 
 ### 4.3 Filters (Device) — `DeviceBlockPanel`
@@ -225,6 +244,16 @@ Unlock explains **SoftLand free time** (until midnight). SoftLand free ≠ Arm. 
 | Day pass card | **Count left / week** + Bible condition + Use | `day.grant_pass` | Quota; free until EOD | Unlock |
 
 Daily goal **minutes are not edited here** — change on Plan → Goals.
+
+Set daily focus hours to **0** to skip the productivity-hours requirement.
+Zero and an unset target open the normal goal-free window until midnight
+after the Bible requirements and Plan Confirm are complete. Arm stays armed
+and its enforcement pauses during the window. Adult-site rules and app
+time budgets still apply.
+
+In AI Plan, set **Study hours / day** to **0** to generate or clarify a
+schedule without study blocks. The proposal can still include sleep, meals,
+and other routines. Generate leaves the calendar alone until you choose Apply.
 
 #### Game Sleeper — `FocusSleeperPanel` (preferred for gaming CPU)
 
@@ -296,6 +325,8 @@ Long-press the sidebar theme toggle → Appearance.
 
 ### 7.3b Focus AI brain — `FocusLlmHostPanel`
 
+> **Permanently disabled (2026-11-30).** Jarvis, OpenJarvis, Quinn, and local Qwen (Ollama `:11434`, OpenJarvis `:8000`) are hard-off. The panels below are no longer mounted. Enforced at three layers: `extensions/calt-gate-extension/gate_policy.js` (`QWEN_HARD_OFF`), `extensions/selftracker-extension/background.js` (`JARVIS_HARD_OFF`), `backend/calt_focus/src/openjarvis_ctrl.h` (`kOpenJarvisHardOff`, also used by `llm_http_proxy.cpp` and `telegram_remote.cpp`), and Study `src/lib/focusLocalLlmOff.ts` (`FOCUS_LOCAL_LLM_HARD_OFF`). The sections below describe the old behavior and are kept for reference only.
+
 | Control | Persist | Backend | Class |
 |---------|---------|---------|-------|
 | Use LLM for session Suggest + Jarvis | `localStorage` `calt:focus-llm-host:v1` | OpenAI-compatible `/v1/chat/completions` | Local |
@@ -307,7 +338,7 @@ Long-press the sidebar theme toggle → Appearance.
 
 ### 7.3c2 OpenJarvis — `FocusOpenJarvisPanel`
 
-Settings → More: **Use as Focus AI brain** (points prefs at `:8000/v1`), model chips from `/v1/models`, desktop launch via `open_openjarvis`. **Auto-start API** runs background `jarvis start` (no GUI) via native `openjarvis_host` bridge when `:8000` is down. Auto-load / idle-unload use Ollama `:11434` keep_alive. Jarvis commands: `serve`, `model`, `load`, `unload`, `classify`. Classification approve → enforcer `classify.upsert_app_rule`.
+Settings → More: **Use as Focus AI brain** (points prefs at `:8000/v1`), model chips from `/v1/models`, desktop launch via `open_openjarvis`. **Auto-start API** runs background `jarvis start` (no GUI) via native `openjarvis_host` bridge when `:8000` is down. Auto-load (eager local Qwen warm-up) is **off by default**; Ollama still loads lazily on first use, and idle-unload uses `:11434` keep_alive. Quinn/Qwen appeals are **off by default** until turned on from Home. Jarvis commands: `serve`, `model`, `load`, `unload`, `classify`. Classification approve → enforcer `classify.upsert_app_rule`.
 
 ### 7.3c Jarvis — `FocusJarvisPanel`
 
@@ -422,6 +453,18 @@ Focus desktop only. No bypass — points to SoftLand UNLOCK + Disarm, then tray 
 | Body care — calibrate | Settings → Day **Recalibrate** buttons → `POST :8766/calibrate` (or bats) → `body_care_calibration.json` | Sidecar + Focus UI |
 
 **Placement:** Day = body/watch/planning; Data = export/import/update/setup; Advanced = LLM/Jarvis/remote/activity (collapsed where noisy).
+
+#### Cross-device sync (CLI today, no FE panel yet)
+
+`scripts\run\focus_sync.py` — encrypted folder transport. Point it at any folder a cloud client syncs (Google Drive for Desktop, OneDrive, Dropbox, Syncthing); no OAuth app, no tokens in the enforcer.
+
+| Step | Command | Notes |
+|------|---------|-------|
+| Enable on device 1 | `python scripts\run\focus_sync.py --init --root "<synced folder>"` | Creates `behavior/sync_config.json` + `sync_key.txt` (never synced). `enabled:true` makes `calt_focus` start the daemon at launch. |
+| Add device 2 | `--pairing-code` on 1, then `--pair <CODE>` and `--init --root <folder>` on 2 | Same key on every device; wrong key → files are skipped, never shown. |
+| Status / stop | `--status`, `--once`, `--disable` | `behavior/sync_status.json`, `focus_sync.log`. |
+
+Each device writes only `<root>\CALTFocus\<device_id>\` (AES-256-GCM, `*.enc` + plain `manifest.json` of HMACs, incremental) and reads the others into `behavior/remote/<device_id>/` (decrypted, plus `remote/devices.json`). Synced: plan, journal, Bible, goals, rollups, health, body care, timetable, site/classify rules, and `db_snapshot.json` (read-only dump of planner/tasks/journal/Bible/roadmap + 30 days of sessions). Never synced: unlock passwords, API keys, tokens, Arm/SoftLand enforcement state. Remote data is read-only on the receiving device; only its own enforcer writes the local SoT.
 
 ### 7.8 Setup card
 

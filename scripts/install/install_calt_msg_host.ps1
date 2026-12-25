@@ -41,7 +41,7 @@ if ($ids.Count -eq 0) {
     (Join-Path $env:LOCALAPPDATA "Microsoft\Edge\User Data\Default\Secure Preferences"),
     (Join-Path $env:LOCALAPPDATA "Google\Chrome\User Data\Default\Secure Preferences")
   )
-  $needle = @("calt-gate-extension", "selftracker-extension", "calt-gate", "selftracker")
+  $needle = @("calt-gate-extension", "selftracker-extension", "calt-gate", "selftracker", "calt-shadow-logger")
   foreach ($pref in $prefPaths) {
     if (-not (Test-Path $pref)) { continue }
     try {
@@ -72,6 +72,10 @@ if ($ids.Count -eq 0) {
   throw "Pass -ExtensionId <id> and/or -ExtensionIds @('id1','id2') for Gate + SelfTracker (or load unpacked Gate in Edge first)."
 }
 
+# Pinned shadow-logger ID (manifest "key") — always allowlisted for get_mode / shadow_log.
+$ShadowId = "pdpgbknloldligdokmojmfhankcbdiio"
+if (-not $ids.Contains($ShadowId)) { [void]$ids.Add($ShadowId) }
+
 $ExePath = (Resolve-Path $ExePath).Path
 $exeJson = $ExePath.Replace('\', '\\')
 $ManifestDir = Join-Path $env:LOCALAPPDATA "CALT\NativeMessagingHosts"
@@ -84,7 +88,7 @@ $originLines = ($origins | ForEach-Object { "    `"$_`"" }) -join ",`n"
 $json = @"
 {
   "name": "com.calt.msg_host",
-  "description": "CALT SoftLand get_mode + track_tab (solo pack)",
+  "description": "CALT SoftLand get_mode + track_tab + shadow logger",
   "path": "$exeJson",
   "type": "stdio",
   "allowed_origins": [
@@ -108,4 +112,5 @@ Write-Host "Registered com.calt.msg_host"
 Write-Host "  exe:      $ExePath"
 Write-Host "  manifest: $ManifestPath"
 foreach ($o in $origins) { Write-Host "  origin:   $o" }
-Write-Host "Reload Gate + SelfTracker after nativeMessaging permission."
+Write-Host "Reload Gate + SelfTracker + Shadow Logger after nativeMessaging permission."
+Write-Host "Shadow pinned id: $ShadowId"

@@ -44,6 +44,7 @@ bool IsProtected(const std::wstring& base) {
       L"explorer.exe", L"csrss.exe",     L"winlogon.exe", L"services.exe",
       L"lsass.exe",    L"svchost.exe",   L"smss.exe",     L"fontdrvhost.exe",
       L"dwm.exe",      L"calt_enforcer.exe", L"calt_focus.exe", L"calt_msg_host.exe",
+      L"msedgewebview2.exe",
       nullptr};
   for (int i = 0; kProtExact[i]; ++i) {
     if (base == kProtExact[i]) return true;

@@ -9,6 +9,7 @@
  */
 
 #include "softland_decide.h"
+#include "../../calt_enforcer/src/confirmed_study.h"
 
 #include <windows.h>
 
@@ -979,6 +980,22 @@ static std::string ModeLabelUpper(const std::string& mode) {
 
 static std::string JsonBoolLit(bool v) { return v ? "true" : "false"; }
 
+// Calendar dates are local, planner timestamps are UTC. Count each minute once
+// even if a previous Apply left duplicate study blocks in the confirmed plan.
+static std::string ScheduledStudy(const std::wstring& policy, const std::string& day) {
+  const auto file = Narrow(JoinPath(ParentDir(ParentDir(policy)), L"productivity.db"));
+  sqlite3* db = nullptr;
+  std::string result = "null";
+  if (sqlite3_open_v2(file.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
+    sqlite3_busy_timeout(db, 80);
+    ConfirmedStudyTime study;
+    if (ReadStudyTime(db, day, study))
+      result = "{\"minutes\":" + std::to_string(study.minutes) + ",\"blocks\":" + std::to_string(study.blocks) + "}";
+  }
+  sqlite3_close(db);
+  return result;
+}
+
 std::string SoftlandGateSnapshotJson() {
   std::wstring path = SoftlandPolicyPathW();
   std::string body = ReadFileUtf8(path);
@@ -1066,22 +1083,23 @@ std::string SoftlandGateSnapshotJson() {
     std::wstring rollupPath = JoinPath(ParentDir(path), L"day_rollup.json");
     std::string rollup = ReadFileUtf8(rollupPath);
     if (!rollup.empty()) {
-      int pm = 0;
-      if (JsonIntNear(rollup, "productive_minutes", &pm) && pm >= 0) productive_minutes = pm;
-      int focusFromRollup = 0;
-      if (daily_focus <= 0 && JsonIntNear(rollup, "daily_focus_minutes", &focusFromRollup) &&
-          focusFromRollup > 0)
-        daily_focus = focusFromRollup;
-      bool rollupGoal = false;
-      if (JsonBoolNear(rollup, "goal_met", &rollupGoal) && rollupGoal) goal_met = true;
+      std::string rollupDate;
+      JsonStringNear(rollup, "local_date", &rollupDate);
+      const bool sameDay = rollupDate.empty() || rollupDate == now.ymd;
+      if (sameDay) {
+        int pm = 0;
+        if (JsonIntNear(rollup, "productive_minutes", &pm) && pm >= 0) productive_minutes = pm;
+        // A rollup can still describe the previous target after a settings change.
+        if (daily_focus > 0 && productive_minutes >= daily_focus) goal_met = true;
+      }
     }
   }
-  // True only when SoftLand/day_rollup set a real focus target (not the fallback).
+  // The policy owns the target, including an explicit zero.
   const bool has_daily_goal = daily_focus > 0;
-  if (daily_focus <= 0) daily_focus = 180;
   int remaining_minutes = daily_focus - productive_minutes;
   if (remaining_minutes < 0) remaining_minutes = 0;
-  if (goal_met || reward_day || day_pass || free_win) remaining_minutes = 0;
+  // Access during a planned break or pass doesn't complete the daily target.
+  if (goal_met) remaining_minutes = 0;
   // Locked page / Gate: hide goal UI when planning is off or no target was configured.
   const bool show_daily_goal = has_daily_goal && planning_enabled;
 
@@ -1134,6 +1152,7 @@ std::string SoftlandGateSnapshotJson() {
     << "\"has_daily_goal\":" << JsonBoolLit(show_daily_goal) << ","
     << "\"planning_enabled\":" << JsonBoolLit(planning_enabled) << ","
     << "\"suggested_links\":[],"
+    << "\"scheduled_study\":" << ScheduledStudy(path, now.ymd) << ","
     << "\"current_block\":null,"
     << "\"morning\":{"
     << "\"next\":\"" << JsonEscape(morning_next) << "\","

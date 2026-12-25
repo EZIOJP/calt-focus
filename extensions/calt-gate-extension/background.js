@@ -60,8 +60,8 @@ var nativeHostOk = null;
  * can score pages. Porn / hard-deny hosts still lock (Inspect must not open tubes).
  */
 var inspectModeCached = false;
-/** Quinn appeals — Focus Home owns on/off via quinn_dashboard.json. Default ON. */
-var quinnEnabledCached = true;
+/** Quinn appeals — Focus Home owns on/off via quinn_dashboard.json. Default OFF (no local Qwen wake-ups). */
+var quinnEnabledCached = false;
 var lastQuinnSyncAt = 0;
 var GET_MODE_TTL_MS = 2500;
 var getModeCache = Object.create(null);
@@ -124,6 +124,10 @@ extAPI.storage.local.get(
  */
 async function syncQuinnFromFocus(opts) {
   opts = opts || {};
+  if (QWEN_HARD_OFF) {
+    quinnEnabledCached = false;
+    return false;
+  }
   var now = Date.now();
   if (!opts.force && lastQuinnSyncAt && now - lastQuinnSyncAt < 2000) {
     return quinnEnabledCached !== false;
@@ -131,7 +135,7 @@ async function syncQuinnFromFocus(opts) {
   lastQuinnSyncAt = now;
   try {
     var res = await nativeCall({ type: "get_quinn_prefs" }, 800);
-    var en = true;
+    var en = false; // default OFF unless Focus explicitly turned appeals on
     if (res && typeof res.appeals_enabled === "boolean") {
       en = res.appeals_enabled;
     } else if (res && res.document && typeof res.document === "object" &&
@@ -173,12 +177,18 @@ function tabUrlIsLockedPage(url) {
  * Without this, softLandBlockedTab returns false on locked.html and callers re-tabs.update
  * with a different ?why= → infinite reload flicker.
  */
-async function forceNavigateToLock(tabId, target) {
+function changedSinceCheck(tab, expected) {
+  if (!expected || !tab) return false;
+  const current = tab.pendingUrl || tab.url;
+  return Boolean(current && current.split("#")[0] !== expected.split("#")[0]);
+}
+
+async function forceNavigateToLock(tabId, target, expected) {
   if (tabId == null || !target) return false;
   try {
     var cur = await extAPI.tabs.get(tabId);
     var cu = cur && cur.url ? String(cur.url) : "";
-    if (tabUrlIsLockedPage(cu)) return false;
+    if (tabUrlIsLockedPage(cu) || changedSinceCheck(cur, expected)) return false;
     await extAPI.tabs.update(tabId, { url: target });
     return true;
   } catch (e) {
@@ -349,8 +359,9 @@ function pumpNativeQueue() {
     pumpNativeQueue();
   }
   job.timer = setTimeout(function () {
+    recordExtCrash("native_timeout", "calt_msg_host timeout", { op: job.message && job.message.type });
     finish(null, true);
-  }, job.timeoutMs || 1200);
+  }, job.timeoutMs || 3000);
   try {
     onMsg = function (msg) {
       finish(msg, false);
@@ -358,6 +369,7 @@ function pumpNativeQueue() {
     nativePort.onMessage.addListener(onMsg);
     nativePort.postMessage(job.message);
   } catch (e5) {
+    recordExtCrash("native_post_error", e5, { op: job.message && job.message.type });
     finish(null, true);
   }
 }
@@ -366,7 +378,7 @@ function nativeCall(message, timeoutMs) {
   return new Promise(function (resolve) {
     nativeQueue.push({
       message: message,
-      timeoutMs: timeoutMs || 1200,
+      timeoutMs: timeoutMs || 3000,
       resolve: resolve,
       timer: null,
     });
@@ -375,7 +387,7 @@ function nativeCall(message, timeoutMs) {
 }
 
 async function softlandNativePing() {
-  var msg = await nativeCall({ type: "ping", schema_version: 1 }, 800);
+  var msg = await nativeCall({ type: "ping", schema_version: 1 }, 2500);
   nativeHostOk = Boolean(msg && msg.ok && msg.type === "pong");
   return nativeHostOk;
 }
@@ -482,13 +494,14 @@ async function syncDeclarativeWatchBlock(opts) {
       activeDnrWatchHosts = [];
       return;
     }
-    var target = lockedPageUrl();
     var addRules = [];
     for (var j = 0; j < hosts.length; j++) {
       addRules.push({
         id: DNR_WATCH_RULE_BASE + j,
         priority: 100,
-        action: { type: "redirect", redirect: { url: target } },
+        action: { type: "redirect", redirect: {
+          url: lockedPageUrl() + "?host=" + encodeURIComponent(hosts[j]) + "&why=" + ("watch_list")
+        } },
         condition: {
           requestDomains: [hosts[j]],
           resourceTypes: ["main_frame"],
@@ -565,13 +578,14 @@ async function syncDeclarativePornBlock(opts) {
       activeDnrPornHosts = [];
       return;
     }
-    var target = lockedPageUrl();
     var addRules = [];
     for (var j = 0; j < hosts.length; j++) {
       addRules.push({
         id: DNR_PORN_RULE_BASE + j,
         priority: 110,
-        action: { type: "redirect", redirect: { url: target } },
+        action: { type: "redirect", redirect: {
+          url: lockedPageUrl() + "?host=" + encodeURIComponent(hosts[j]) + "&why=" + (isSensitiveHost(hosts[j], pol) ? "sensitive" : "porn")
+        } },
         condition: {
           requestDomains: [hosts[j]],
           resourceTypes: ["main_frame"],
@@ -675,7 +689,7 @@ function connectGateNotifyWs() {
 }
 
 async function softlandNativeGetDoc() {
-  return nativeCall({ type: "get_softland_doc", schema_version: 1 }, 1200);
+  return nativeCall({ type: "get_softland_doc", schema_version: 1 }, 3000);
 }
 
 async function applyGatePayload(g, opts) {
@@ -699,10 +713,15 @@ async function applyGatePayload(g, opts) {
     day_unlimited: Boolean(g.day_unlimited),
     day_pass: Boolean(g.day_pass),
     reward_day: Boolean(g.reward_day),
-    productive_minutes: g.productive_minutes ?? 0,
-    daily_goal_minutes: g.daily_goal_minutes ?? 0,
+    planning_enabled: g.planning_enabled ?? browser.planning_enabled,
+    has_daily_goal: g.has_daily_goal,
+    free_window: Boolean(g.free_window),
+    free_until: g.free_until || null,
+    productive_minutes: g.productive_minutes ?? null,
+    daily_goal_minutes: g.daily_goal_minutes ?? null,
     suggested_links: Array.isArray(g.suggested_links) ? g.suggested_links : [],
     current_block: g.current_block || null,
+    scheduled_study: g.scheduled_study || null,
     morning: {
       next: morning.next || "open",
       bible_done: Boolean(morning.bible_done),
@@ -843,13 +862,73 @@ function desiredGatePollMs() {
 function scheduleGatePollAlarm() {
   var ms = desiredGatePollMs();
   GATE_POLL_MS = ms;
-  var mins = Math.max(1, Math.min(10, Math.round(ms / 60000) || 5));
+  // Always keep gate-poll at 1 min so gate_heartbeat.json stays fresh even during backoff.
+  // Only recreate if missing or period changed so SW wakes don't keep resetting the 60s countdown.
   try {
-    extAPI.alarms.create("gate-poll", { periodInMinutes: mins });
+    extAPI.alarms.get("gate-poll", function (existing) {
+      if (existing && existing.periodInMinutes === 1) return;
+      try {
+        extAPI.alarms.create("gate-poll", { periodInMinutes: 1 });
+      } catch (e2) {}
+    });
   } catch (e) {
-    /* ignore */
+    try {
+      extAPI.alarms.create("gate-poll", { periodInMinutes: 1 });
+    } catch (e3) {}
   }
 }
+
+// --- Extension crash & error log (storage ring buffer + calt_msg_host extension_crashes.jsonl) ---
+var _extCrashLastAt = Object.create(null);
+function recordExtCrash(kind, err, extra) {
+  try {
+    var msg =
+      err && typeof err === "object"
+        ? String(err.message || err.reason || err)
+        : String(err || "");
+    var stack = err && err.stack ? String(err.stack).slice(0, 1200) : "";
+    var dedupKey = String(kind || "error") + "|" + msg.slice(0, 120);
+    var now = Date.now();
+    if (_extCrashLastAt[dedupKey] && now - _extCrashLastAt[dedupKey] < 15000) return;
+    _extCrashLastAt[dedupKey] = now;
+    var entry = {
+      type: "log_ext_crash",
+      ts: new Date(now).toISOString(),
+      ext: "calt-gate",
+      ver: (extAPI.runtime && extAPI.runtime.getManifest && extAPI.runtime.getManifest().version) || "",
+      kind: String(kind || "error"),
+      message: msg.slice(0, 500),
+      stack: stack,
+      extra: extra || null,
+    };
+    try {
+      extAPI.storage.local.get({ ext_crash_log: [] }, function (res) {
+        var list = Array.isArray(res && res.ext_crash_log) ? res.ext_crash_log : [];
+        list.push(entry);
+        if (list.length > 50) list = list.slice(list.length - 50);
+        extAPI.storage.local.set({ ext_crash_log: list });
+      });
+    } catch (e1) {}
+    try {
+      if (extAPI.runtime && typeof extAPI.runtime.sendNativeMessage === "function") {
+        extAPI.runtime.sendNativeMessage("com.calt.msg_host", entry, function () {
+          void (extAPI.runtime && extAPI.runtime.lastError);
+        });
+      }
+    } catch (e2) {}
+  } catch (e3) {}
+}
+try {
+  self.addEventListener("error", function (ev) {
+    recordExtCrash("sw_error", ev && (ev.error || ev.message), {
+      file: ev && ev.filename,
+      line: ev && ev.lineno,
+    });
+  });
+  self.addEventListener("unhandledrejection", function (ev) {
+    recordExtCrash("sw_unhandledrejection", ev && ev.reason);
+  });
+} catch (e4) {}
 
 function bootstrapGate() {
   if (gateBootstrapped) {
@@ -912,7 +991,7 @@ async function softLandBlockedTab(tabId, spaUrl, meta) {
   if (done && done.target === target && Date.now() - done.at < SOFTLAND_DEDUP_MS) return false;
   try {
     var existing = await extAPI.tabs.get(tabId);
-    if (!existing) return false;
+    if (!existing || changedSinceCheck(existing, meta.fromUrl)) return false;
     var eu = existing.url ? String(existing.url) : "";
     if (tabUrlIsLockedPage(eu)) {
       // Already locked — treat as success so callers do NOT force-navigate again
@@ -1043,7 +1122,7 @@ async function maybeRedirectTab(tabId, url, title) {
           kind: kindV2,
           host: v2.host || "",
         });
-        if (!lockedV2) await forceNavigateToLock(tabId, spaV2);
+        if (!lockedV2) await forceNavigateToLock(tabId, spaV2, url);
         return true;
       }
       // WATCH / ALLOW — continue to native SoftLand for morning/watch; v2 already messaged blur.
@@ -1079,7 +1158,7 @@ async function maybeRedirectTab(tabId, url, title) {
       kind: "sensitive",
       host: host,
     });
-    if (!lockedSens) await forceNavigateToLock(tabId, spaSens);
+    if (!lockedSens) await forceNavigateToLock(tabId, spaSens, url);
     return true;
   }
   // Multi-stage adult path:
@@ -1137,7 +1216,7 @@ async function maybeRedirectTab(tabId, url, title) {
       kind: "porn",
       host: host || "",
     });
-    if (!lockedAdult) await forceNavigateToLock(tabId, spaUrlAdult);
+    if (!lockedAdult) await forceNavigateToLock(tabId, spaUrlAdult, url);
     return true;
   }
 
@@ -1452,7 +1531,7 @@ extAPI.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
         kind: kindCs,
         host: hostPeek || (native && native.matched) || "",
       });
-      if (!locked) locked = await forceNavigateToLock(tabId, target);
+      if (!locked) locked = await forceNavigateToLock(tabId, target, lockUrl);
       sendResponse({
         ok: true,
         locked: Boolean(locked),
@@ -1463,18 +1542,24 @@ extAPI.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     return true;
   }
   if (msg.type === "GET_GATE") {
-    void syncQuinnFromFocus({ force: true }).then(function () {
-      extAPI.storage.local.get(["caltInspectMode"], function (st) {
-        sendResponse({
-          gateCache: gateCache,
-          redirectsEnabled: redirectsEnabled,
-          nativeHostOk: nativeHostOk,
-          studyHttpFallback: studyHttpFallback,
-          inspectMode: Boolean(st && st.caltInspectMode),
-          quinnEnabled: quinnEnabledCached !== false,
+    var cacheStale = !gateCache || !lastGateFetchAt || Date.now() - lastGateFetchAt > 5000;
+    var ready = cacheStale ? pollGate({ force: true }) : Promise.resolve();
+    void ready
+      .then(function () {
+        return syncQuinnFromFocus({ force: true });
+      })
+      .then(function () {
+        extAPI.storage.local.get(["caltInspectMode"], function (st) {
+          sendResponse({
+            gateCache: gateCache,
+            redirectsEnabled: redirectsEnabled,
+            nativeHostOk: nativeHostOk,
+            studyHttpFallback: studyHttpFallback,
+            inspectMode: Boolean(st && st.caltInspectMode),
+            quinnEnabled: quinnEnabledCached !== false,
+          });
         });
       });
-    });
     return true;
   }
   // Legacy: Quinn on/off is owned by Focus Home — refresh from mirror only.
@@ -1880,6 +1965,8 @@ function captureVisibleJpeg(tabId) {
  * text score must not lock the tab. adult:null means no vision model or no shot.
  */
 async function askImageVerify(tabId) {
+  // Qwen hard-off: no screenshot capture, no vision call. Text score decides.
+  if (QWEN_HARD_OFF) return { adult: null, why: "qwen hard-off" };
   var dataUrl = await captureVisibleJpeg(tabId);
   if (!dataUrl || String(dataUrl).indexOf("data:image") !== 0) {
     return { adult: null, why: "no screenshot" };
@@ -1938,6 +2025,7 @@ async function askImageVerify(tabId) {
  * Fail-closed on errors / low confidence.
  */
 async function askQuinnSentenceConfirm(payload) {
+  if (QWEN_HARD_OFF) return { allow: false, why: "Quinn hard-off", error: "quinn_off" };
   var host = normalizeHost(payload.host || "");
   var url = String(payload.url || "");
   var title = String(payload.title || "").slice(0, 200);
@@ -2058,6 +2146,9 @@ async function askQuinnSentenceConfirm(payload) {
  * false positive. Hard-deny known adult hosts without calling the model.
  */
 async function askQuinnAppeal(payload) {
+  if (QWEN_HARD_OFF) {
+    return { allow: false, why: "Quinn is permanently off.", error: "quinn_off" };
+  }
   var host = normalizeHost(payload.host || "");
   var url = String(payload.url || "");
   var reason = String(payload.reason || "");

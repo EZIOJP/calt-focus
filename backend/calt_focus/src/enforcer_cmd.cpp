@@ -1,4 +1,5 @@
 #include "enforcer_cmd.h"
+#include "embedded_enforcer.h"
 
 #include <windows.h>
 
@@ -173,6 +174,16 @@ std::string ExtractOp(const std::string& jsonReq) {
 }  // namespace
 
 bool EnforcerSendCommand(const std::string& jsonReq, std::string& jsonResp, unsigned timeoutMs) {
+  // Combined single-process mode: when calt_focus owns the embedded enforcer,
+  // dispatch directly in-process (zero pipe hop, zero enforcer_unreachable).
+  if (EmbeddedEnforcerOwned()) {
+    jsonResp = EmbeddedEnforcerDispatch(jsonReq);
+    if (!jsonResp.empty()) {
+      const std::string op = ExtractOp(jsonReq);
+      AgentDbg("inproc_ok", op.c_str(), timeoutMs, true, 0);
+      return true;
+    }
+  }
   // Bounded retries — never exceed timeoutMs wall time.
   if (timeoutMs < 400) timeoutMs = 400;
   const DWORD deadline = GetTickCount() + timeoutMs;

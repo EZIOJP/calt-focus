@@ -1,0 +1,13 @@
+{
+  "name": "calt-shadow-spike",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fetch-models": "node scripts/fetch-models.mjs",
+    "spike:node": "node scripts/spike-node.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.5.1"
+  }
+}

@@ -62,3 +62,4 @@ android/**/.idea/
 android/captures/
 android/*.keystore
 android/*.jks
+/.cache/voice/

@@ -1,0 +1,14 @@
+{
+  "name": "calt-shadow-logger",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fetch-models": "node scripts/fetch-models.mjs",
+    "bundle-vendor": "node scripts/bundle-vendor.mjs",
+    "prepare-ext": "npm run bundle-vendor && npm run fetch-models"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.5.1"
+  }
+}

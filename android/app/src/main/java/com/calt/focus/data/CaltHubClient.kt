@@ -51,6 +51,15 @@ object CaltHubClient {
         activeBase = null
     }
 
+    suspend fun syncScaleLog(config: HubConfig, readings: List<com.calt.focus.capture.WeightReading>): Boolean =
+        withContext(Dispatchers.IO) {
+            val endpoint = "${effectiveBase(config)}/api/health/scale"
+            readings.chunked(100).all { batch ->
+                val payload = JSONObject().put("readings", JSONArray(batch.map { it.toJson() }))
+                postJsonResult(endpoint, config.ingestKey, payload)?.optBoolean("ok") == true
+            }
+        }
+
     /** Returns the last known reachable hub base URL (Local Wi-Fi or Tailscale), or primary baseUrl. */
     fun effectiveBase(config: HubConfig): String =
         activeBase
@@ -142,9 +151,15 @@ object CaltHubClient {
     }
 
     suspend fun fetchFocusNow(config: HubConfig): FocusNow? = withContext(Dispatchers.IO) {
-        parseFocusNow(
-            getJson("${effectiveBase(config)}/api/focus/now", config.ingestKey, readMs = 2500, useCache = false)
-        )
+        val bases = listOf(config.baseUrl, config.localBaseUrl)
+            .map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }.distinct()
+        for (base in bases.sortedByDescending { it == activeBase }) {
+            val snapshot = getJson("$base/api/focus/now", config.ingestKey, readMs = 2500, useCache = false)
+            val focus = parseFocusNow(snapshot) ?: continue
+            activeBase = base
+            return@withContext focus
+        }
+        null
     }
 
     /** Marks a Bible slot on the PC. Returns null on success, else a short reason. */
@@ -312,6 +327,15 @@ object CaltHubClient {
             bibleAfternoon = bible?.optBoolean("afternoon", false) ?: false,
             bibleEvening = bible?.optBoolean("evening", false) ?: false,
             blockerProfile = root.optString("blocker_profile", ""),
+            readingGoal = root.optJSONObject("reading_goal")?.let {
+                ReadingGoal(
+                    day = it.optString("day"),
+                    minutes = it.optInt("minutes"),
+                    targetMinutes = it.optInt("target_minutes"),
+                    timerRunning = it.optLong("timer_started_at") > 0,
+                    met = it.optBoolean("met"),
+                )
+            },
         )
     }
 
@@ -448,6 +472,33 @@ object CaltHubClient {
     /** Set once at startup. Every successful GET is saved here so the app works offline. */
     @Volatile
     var cacheDir: java.io.File? = null
+
+    /** Neural narration MP3 from the PC (same voice as desktop). Null when the PC is unreachable. */
+    suspend fun fetchTtsAudio(config: HubConfig, text: String): ByteArray? = withContext(Dispatchers.IO) {
+        val base = effectiveBase(config)
+        if (base.isBlank() || text.isBlank()) return@withContext null
+        try {
+            val conn = (URL("$base/api/voice/tts").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 2500
+                readTimeout = 25000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "audio/mpeg")
+                setRequestProperty("X-CALT-Wearable-Key", config.ingestKey)
+            }
+            val payload = JSONObject()
+                .put("text", text.take(1200))
+                .put("voice", "en-US-AndrewMultilingualNeural")
+                .put("rate", "+0%")
+                .toString()
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) null
+            else conn.inputStream.use { it.readBytes() }.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun cacheFile(urlStr: String): java.io.File? {
         val dir = cacheDir ?: return null
@@ -655,8 +706,40 @@ object CaltHubClient {
         res.optString("path", hubPath).ifBlank { hubPath }
     }
 
+    suspend fun fetchNoteDirs(config: HubConfig): List<String> = withContext(Dispatchers.IO) {
+        val root = getJson(
+            "${effectiveBase(config)}/api/notes/tree",
+            config.ingestKey,
+            readMs = 8000,
+        ) ?: return@withContext emptyList()
+        val arr = root.optJSONArray("dirs") ?: return@withContext emptyList()
+        (0 until arr.length()).mapNotNull { i -> arr.optString(i, "").takeIf { it.isNotBlank() } }
+    }
+
+    suspend fun createNoteFolder(config: HubConfig, relPath: String): Boolean = withContext(Dispatchers.IO) {
+        if (relPath.isBlank()) return@withContext false
+        val res = postJsonResult(
+            "${effectiveBase(config)}/api/notes/mkdir",
+            config.ingestKey,
+            JSONObject().put("path", relPath),
+            readTimeoutMs = 10_000,
+        )
+        res?.optBoolean("ok", false) == true
+    }
+
+    suspend fun moveNoteItem(config: HubConfig, src: String, dst: String): Boolean = withContext(Dispatchers.IO) {
+        if (src.isBlank() || dst.isBlank()) return@withContext false
+        val res = postJsonResult(
+            "${effectiveBase(config)}/api/notes/move",
+            config.ingestKey,
+            JSONObject().put("src", src).put("dst", dst),
+            readTimeoutMs = 10_000,
+        )
+        res?.optBoolean("ok", false) == true
+    }
+
     suspend fun deleteNoteFile(config: HubConfig, hubPath: String): Boolean = withContext(Dispatchers.IO) {
-        if (hubPath.isBlank() || !hubPath.startsWith("phone_imports/")) return@withContext false
+        if (hubPath.isBlank() || hubPath.startsWith("rules/")) return@withContext false
         try {
             val encoded = java.net.URLEncoder.encode(hubPath, Charsets.UTF_8.name())
             val conn = (URL("${effectiveBase(config)}/api/notes/file?path=$encoded").openConnection() as HttpURLConnection).apply {

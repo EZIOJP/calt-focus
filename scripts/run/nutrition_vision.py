@@ -155,6 +155,7 @@ def _gemini_generate_parts(
     model: str | None = None,
     timeout: float = 90.0,
     max_tokens: int = 1024,
+    json_mode: bool = False,
 ) -> str | None:
     api_key = gemini_api_key()
     if not api_key:
@@ -168,6 +169,8 @@ def _gemini_generate_parts(
             "maxOutputTokens": max_tokens,
         },
     }
+    if json_mode:
+        payload["generationConfig"]["responseMimeType"] = "application/json"
     if system_prompt:
         payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 

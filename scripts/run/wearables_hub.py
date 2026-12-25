@@ -13,6 +13,7 @@ Env:
 from __future__ import annotations
 
 import json
+import http.client
 import os
 import secrets
 import socket
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import threading
 import base64
+from uuid import UUID
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,6 +40,13 @@ LIFE_DAYS_DIR = BEHAVIOR / "life_days"
 SYNC_PATH = BEHAVIOR / "wearables_last_sync.json"
 TODAY_MIRROR = BEHAVIOR / "wearable_day.json"
 LIFE_TODAY = BEHAVIOR / "life_today.json"
+_SCALE_LOG_LOCK = threading.Lock()
+_VOICE_LOCK = threading.Lock()
+_SCALE_METRIC_LIMITS = {
+    "body_fat_percent": 100, "muscle_percent": 100,
+    "muscle_kg": 1000, "fat_free_kg": 1000, "soft_lean_kg": 1000, "body_water_kg": 1000,
+    "basal_metabolism_kj": 65534, "impedance_ohm": 6554, "bmi": 6554, "height_m": 200,
+}
 PLAN_BLOCKS = BEHAVIOR / "plan_blocks.json"
 ASSISTANT_TODOS = BEHAVIOR / "assistant_todos.json"
 NOTES_ROOT = Path(
@@ -115,6 +124,58 @@ def _write_json(path: Path, data: Any) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
+
+
+def _sync_scale_readings(raw: Any) -> int:
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 100:
+        raise ValueError("Send between 1 and 100 weight readings")
+    accepted = {}
+    for row in raw:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid weight reading")
+        source = row.get("source")
+        kg = row.get("kilograms")
+        if source not in ("manual", "health_connect", "bluetooth"):
+            raise ValueError("Invalid scale source")
+        metrics = row.get("metrics", {})
+        if not isinstance(metrics, dict):
+            raise ValueError("Invalid scale metrics")
+        for name, value in metrics.items():
+            limit = _SCALE_METRIC_LIMITS.get(name)
+            if limit is None or type(value) not in (int, float) or not 0 <= value <= limit:
+                raise ValueError("Invalid scale metric")
+        if kg is None:
+            if not metrics:
+                raise ValueError("A scale reading must include a measurement")
+        elif type(kg) not in (float, int) or not 0 < kg <= 1000:
+            raise ValueError("Invalid weight")
+        try:
+            reading_id = str(UUID(str(row.get("id"))))
+            timestamp = datetime.fromisoformat(str(row.get("measured_at")).replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError("A reading needs a valid ID and measurement time") from None
+        if timestamp.utcoffset() is None:
+            raise ValueError("Measurement time must include a time zone")
+        accepted[reading_id] = {
+            "id": reading_id,
+            "measured_at": timestamp.astimezone(timezone.utc).isoformat(),
+            "kilograms": kg,
+            "source": source,
+            "metrics": metrics,
+        }
+
+    path = BEHAVIOR / "scale_measurements.json"
+    with _SCALE_LOG_LOCK:
+        stored = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"readings": []}
+        merged = {entry["id"]: entry for entry in stored["readings"]}
+        merged.update(accepted)
+        readings = sorted(
+            merged.values(),
+            key=lambda entry: datetime.fromisoformat(entry["measured_at"]),
+            reverse=True,
+        )
+        _write_json(path, {"schema_version": 1, "readings": readings})
+    return len(accepted)
 
 
 def _lan_ips() -> list[str]:
@@ -298,9 +359,9 @@ def _stress_to_life(stress: int | None) -> int | None:
     return max(1, min(5, int(round(stress / 20)) or 1))
 
 
-def _score_to_quality(score: int | None) -> int:
-    if score is None:
-        return 3
+def _score_to_quality(score: int | None) -> int | None:
+    if score is None or score <= 0:
+        return None
     return max(1, min(5, int(round(score / 20)) or 1))
 
 
@@ -423,7 +484,7 @@ def wearable_to_life(day: str, summary: dict[str, Any] | None, payload: dict[str
         "date": day,
         "empty": empty,
         "source": s.get("source") or p.get("source") or "calt_zepp",
-        "sleep_hours": sleep_hours if sleep_hours is not None else 0,
+        "sleep_hours": sleep_hours,
         "sleep_quality": _score_to_quality(sleep_score),
         "exercise_minutes": exercise if exercise is not None else 0,
         "water_glasses": 0,
@@ -464,7 +525,10 @@ def _load_life_base(day: str) -> dict[str, Any]:
     path = LIFE_DAYS_DIR / f"{day}.json"
     life = _read_json(path)
     if life:
-        return life
+        synced_day = str(life.get("synced_at") or "")[:10]
+        stale_derived = life.get("maintained_by") == "calt_enforcer" and bool(synced_day) and synced_day < day
+        if not stale_derived:
+            return life
     # Derive on the fly from wearable dump
     payload = _load_day(day)
     sync = _read_json(SYNC_PATH)
@@ -473,7 +537,7 @@ def _load_life_base(day: str) -> dict[str, Any]:
         return wearable_to_life(day, summary, payload)
     if day == _today_local():
         mirror = _read_json(TODAY_MIRROR)
-        if mirror:
+        if mirror and (mirror.get("local_date") or mirror.get("watch_local_date")) == day:
             return wearable_to_life(day, mirror, mirror.get("payload") if isinstance(mirror.get("payload"), dict) else {})
     return {"date": day, "empty": True}
 
@@ -500,10 +564,32 @@ def _note_under_root(rel: str) -> Path | None:
     return path
 
 
-def _note_target_path(rel: str) -> Path | None:
-    """Resolve a writable path under NOTES_ROOT (may not exist yet)."""
+def _note_dir_path(rel: str) -> Path | None:
+    """Resolve a directory path under NOTES_ROOT (excluding rules/)."""
     raw = _note_rel_ok(rel)
     if raw is None:
+        return None
+    parts = Path(raw).parts
+    if not parts or parts[0].lower() == "rules":
+        return None
+    root = NOTES_ROOT.resolve()
+    path = (NOTES_ROOT / raw).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return None
+    if path == root:
+        return None
+    return path
+
+
+def _note_target_path(rel: str) -> Path | None:
+    """Resolve a writable note file path anywhere under NOTES_ROOT (excluding rules/)."""
+    raw = _note_rel_ok(rel)
+    if raw is None:
+        return None
+    parts = Path(raw).parts
+    if not parts or parts[0].lower() == "rules":
         return None
     root = NOTES_ROOT.resolve()
     path = (NOTES_ROOT / raw).resolve()
@@ -513,11 +599,6 @@ def _note_target_path(rel: str) -> Path | None:
         return None
     if path.suffix.lower() not in NOTE_EXTS:
         return None
-    # Keep phone uploads inside phone_imports/ (or existing files anywhere under root).
-    if not path.is_file():
-        parts = Path(raw).parts
-        if not parts or parts[0] != "phone_imports":
-            return None
     return path
 
 
@@ -548,18 +629,83 @@ def note_write(rel: str, *, text: str | None = None, b64: str | None = None) -> 
 
 
 def note_delete(rel: str) -> dict[str, Any]:
-    path = _note_under_root(rel)
-    if path is None:
-        return {"ok": False, "detail": "note not found"}
-    # Only allow deleting phone-imported files from the phone (safety).
-    rel_posix = path.relative_to(NOTES_ROOT.resolve()).as_posix()
-    if not rel_posix.startswith("phone_imports/"):
-        return {"ok": False, "detail": "only phone_imports/ can be deleted remotely"}
+    raw = _note_rel_ok(rel)
+    if raw is None:
+        return {"ok": False, "detail": "invalid path"}
+    parts = Path(raw).parts
+    if not parts or parts[0].lower() == "rules":
+        return {"ok": False, "detail": "cannot delete protected path"}
+    root = NOTES_ROOT.resolve()
+    path = (NOTES_ROOT / raw).resolve()
     try:
-        path.unlink(missing_ok=True)
+        rel_posix = path.relative_to(root).as_posix()
+    except ValueError:
+        return {"ok": False, "detail": "invalid path"}
+    if path == root or not path.exists():
+        return {"ok": False, "detail": "not found"}
+    try:
+        if path.is_dir():
+            import shutil
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
         return {"ok": True, "path": rel_posix, "deleted": True}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "detail": f"delete failed: {e}"}
+
+
+def note_mkdir(rel: str) -> dict[str, Any]:
+    path = _note_dir_path(rel)
+    if path is None:
+        return {"ok": False, "detail": "invalid folder path"}
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        rel_posix = path.relative_to(NOTES_ROOT.resolve()).as_posix()
+        return {"ok": True, "path": rel_posix}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": f"mkdir failed: {e}"}
+
+
+def note_move(src_rel: str, dst_rel: str) -> dict[str, Any]:
+    src_raw = _note_rel_ok(src_rel)
+    dst_raw = _note_rel_ok(dst_rel)
+    if not src_raw or not dst_raw:
+        return {"ok": False, "detail": "invalid path"}
+    root = NOTES_ROOT.resolve()
+    src = (NOTES_ROOT / src_raw).resolve()
+    dst = (NOTES_ROOT / dst_raw).resolve()
+    try:
+        s_rel = src.relative_to(root).as_posix()
+        d_rel = dst.relative_to(root).as_posix()
+    except ValueError:
+        return {"ok": False, "detail": "path escapes notes root"}
+    if s_rel.startswith("rules/") or d_rel.startswith("rules/") or src == root or dst == root:
+        return {"ok": False, "detail": "protected path"}
+    if not src.exists():
+        return {"ok": False, "detail": "source not found"}
+    if src.is_file() and dst.suffix.lower() not in NOTE_EXTS:
+        return {"ok": False, "detail": "unsupported note extension"}
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src.rename(dst)
+        return {"ok": True, "src": s_rel, "dst": d_rel}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": f"move failed: {e}"}
+
+
+def note_dirs() -> list[str]:
+    if not NOTES_ROOT.is_dir():
+        return []
+    out: list[str] = []
+    for path in NOTES_ROOT.rglob("*"):
+        if not path.is_dir():
+            continue
+        rel = path.relative_to(NOTES_ROOT).as_posix()
+        if rel == "rules" or rel.startswith("rules/") or rel.startswith("."):
+            continue
+        out.append(rel)
+    out.sort()
+    return out
 
 
 def note_tree() -> list[dict[str, str]]:
@@ -1029,7 +1175,7 @@ class Handler(BaseHTTPRequestHandler):
             if adv is None:
                 self._json(503, {"ok": False, "detail": "plan advisor unavailable"})
                 return
-            self._json(200, {"ok": True, "goals": adv.goals_text_for_ui(), "proposal": adv.latest_proposal()})
+            self._json(200, {"ok": True, "goals": adv.goals_text_for_ui(), "proposal": adv.preview_proposal(adv.latest_proposal())})
             return
 
         if path in ("/api/focus/now", "/api/focus/bible", "/api/screen/summary", "/api/goals/today", "/api/blocker/profiles") and phone_bridge is not None:
@@ -1037,7 +1183,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
                 return
             if path == "/api/focus/now":
-                self._json(200, phone_bridge.focus_now(BEHAVIOR))
+                snapshot = phone_bridge.focus_now(BEHAVIOR)
+                try:
+                    from _gw_pipe import gateway
+
+                    reading = gateway("reading_goal.status", timeout_ms=500)
+                    if reading.get("ok"):
+                        snapshot["reading_goal"] = reading.get("reading_goal")
+                except Exception:
+                    pass  # Older enforcers and offline PCs can still report the focus snapshot.
+                self._json(200, snapshot)
             elif path == "/api/focus/bible":
                 self._json(200, phone_bridge.bible_today(BEHAVIOR))
             elif path == "/api/screen/summary":
@@ -1074,7 +1229,22 @@ class Handler(BaseHTTPRequestHandler):
             if not _auth_ok(self):
                 self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
                 return
-            self._json(200, {"ok": True, "files": note_tree()})
+            self._json(200, {"ok": True, "files": note_tree(), "dirs": note_dirs()})
+            return
+
+        if path.startswith("/api/srs/"):
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            import urllib.request
+
+            sub = path[len("/api/srs/"):]
+            qstr = f"?{parsed.query}" if parsed.query else ""
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:8000/api/learn/srs/{sub}{qstr}", timeout=10) as resp:
+                    self._json(resp.status, json.loads(resp.read().decode("utf-8")))
+            except Exception as exc:
+                self._json(502, {"ok": False, "detail": f"Learning Service :8000 unavailable: {exc}"})
             return
 
         if path == "/api/notes/file":
@@ -1161,6 +1331,163 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = parse_qs(parsed.query)
+
+        if path == "/api/voice/tts":
+            # Phone narration proxy: same neural voice as desktop (Learning Service :8000).
+            if not _auth_ok(self):
+                return self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                size = 0
+            if size <= 0 or size > 16384:
+                return self._json(400, {"ok": False, "detail": "Bad TTS request"})
+            body = self.rfile.read(size)
+            try:
+                import urllib.request
+                req = urllib.request.Request(
+                    "http://127.0.0.1:8000/api/voice/tts",
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=30) as upstream:
+                    audio = upstream.read()
+            except Exception:
+                return self._json(502, {"ok": False, "detail": "Learning service TTS unavailable"})
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(len(audio)))
+            self._cors()
+            self.end_headers()
+            self.wfile.write(audio)
+            return
+
+        if path == "/api/voice/transcribe":
+            voice = REPO / ".cache" / "voice"
+            token = self.headers.get("X-Calt-Voice", "")
+            try:
+                expected = (voice/"token").read_text(encoding="ascii").strip()
+            except OSError:
+                expected = ""
+            if (not isinstance(self.connection, ssl.SSLSocket) or self.headers.get("Origin")
+                    or not token.isascii() or len(expected) != 43 or not secrets.compare_digest(token, expected)):
+                return self._json(403, {"ok": False})
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                size = 0
+            if not 6400 <= size <= 960000 or size % 2:
+                return self._json(400, {"ok": False})
+            if not _VOICE_LOCK.acquire(blocking=False):
+                return self._json(429, {"ok": False})
+            try:
+                self.connection.settimeout(10)
+                pcm = self.rfile.read(size)
+                if len(pcm) != size:
+                    return self._json(400, {"ok": False})
+                result = subprocess.run(
+                    [str(voice/"env/Scripts/python.exe"), str(REPO/"scripts/run/voice_worker.py")],
+                    input=pcm, capture_output=True, timeout=70, check=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                return self._json(200, json.loads(result.stdout))
+            except (subprocess.SubprocessError, OSError, ValueError):
+                return self._json(503, {"ok": False})
+            finally:
+                _VOICE_LOCK.release()
+
+        if path == "/api/bodycare/legs":
+            if not isinstance(self.connection, ssl.SSLSocket) or self.headers.get("Origin"):
+                return self._json(403, {"ok": False})
+            token = self.headers.get("X-Calt-Session", "")
+            size = self.headers.get("Content-Length")
+            if len(token) != 32 or not token.isascii() or size not in ("76800", "0"):
+                return self._json(400, {"ok": False})
+            local = http.client.HTTPConnection("127.0.0.1", 8766, timeout=2)
+            try:
+                self.connection.settimeout(3)
+                data = self.rfile.read(int(size))
+                if len(data) != int(size):
+                    return self._json(400, {"ok": False})
+                local.request("POST", "/phone-frame", data, {"X-Calt-Session": token})
+                response = local.getresponse()
+                return self._json(response.status, json.loads(response.read(2048)))
+            except (OSError, http.client.HTTPException, ValueError):
+                return self._json(503, {"ok": False})
+            finally:
+                local.close()
+
+        if path == "/api/health/scale":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid PC Hub key"})
+                return
+            try:
+                body = self._read_body(max_bytes=32768)
+                received = _sync_scale_readings(body.get("readings"))
+            except (OSError, KeyError, TypeError, json.JSONDecodeError):
+                self._json(400, {"ok": False, "detail": "Could not read the scale measurements"})
+                return
+            except ValueError as exc:
+                self._json(400, {"ok": False, "detail": str(exc)})
+                return
+            self._json(200, {"ok": True, "received": received})
+            return
+
+        if path == "/api/goals/reading/webhook":
+            if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                self._json(403, {"ok": False, "detail": "Reading webhook is local to the PC"})
+                return
+            token = os.environ.get("CALT_READING_WEBHOOK_TOKEN", "")
+            provided = self.headers.get("Authorization", "")
+            if not token or not secrets.compare_digest(
+                provided.encode("utf-8"), ("Bearer " + token).encode("utf-8")
+            ):
+                self._json(401, {"ok": False, "detail": "Invalid reading webhook token"})
+                return
+            try:
+                body = self._read_body(max_bytes=1024)
+            except ValueError:
+                self._json(400, {"ok": False, "detail": "Invalid webhook body"})
+                return
+            minutes = body.get("minutes") if isinstance(body, dict) else None
+            if type(minutes) is not int or not 0 <= minutes <= 1440:
+                self._json(400, {"ok": False, "detail": "minutes must be an integer from 0 to 1440"})
+                return
+            try:
+                from _gw_pipe import gateway
+
+                result = gateway("reading_goal.set_minutes", {"minutes": minutes})
+            except Exception:
+                self._json(503, {"ok": False, "detail": "Enforcer unavailable"})
+                return
+            self._json(200 if result.get("ok") else 503, result)
+            return
+
+        if path == "/api/notes/mkdir":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            try:
+                body = self._read_body(max_bytes=16_000)
+            except Exception:
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            payload = note_mkdir(str(body.get("path") or "").strip())
+            self._json(200 if payload.get("ok") else 400, payload)
+            return
+
+        if path == "/api/notes/move":
+            if not _auth_ok(self):
+                self._json(401, {"ok": False, "detail": "Invalid wearable ingest key"})
+                return
+            try:
+                body = self._read_body(max_bytes=16_000)
+            except Exception:
+                self._json(400, {"ok": False, "detail": "invalid JSON"})
+                return
+            payload = note_move(str(body.get("src") or "").strip(), str(body.get("dst") or "").strip())
+            self._json(200 if payload.get("ok") else 400, payload)
+            return
 
         if path == "/api/notes/file":
             if not _auth_ok(self):
@@ -1314,6 +1641,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 proposal = adv.run(
+                    local_only=body.get("local_only") is True,
                     goals=goals,
                     days=days,
                     wake_hm=wake_hm,
@@ -1330,7 +1658,7 @@ class Handler(BaseHTTPRequestHandler):
                 sys.stderr.write(f"[plan_gemini] {type(exc).__name__}\n")
                 self._json(500, {"ok": False, "detail": "plan generation failed"})
             else:
-                self._json(200, {"ok": True, "goals": adv.goals_text_for_ui(), "proposal": proposal})
+                self._json(200, {"ok": True, "goals": adv.goals_text_for_ui(), "proposal": adv.preview_proposal(proposal)})
             finally:
                 _PLAN_GEMINI_LOCK.release()
             return
@@ -1392,7 +1720,7 @@ class Handler(BaseHTTPRequestHandler):
                 sys.stderr.write(f"[plan_gemini] chat {type(exc).__name__}\n")
                 self._json(500, {"ok": False, "detail": "plan chat failed"})
             else:
-                self._json(200, {"ok": True, "goals": adv.goals_text_for_ui(), "proposal": proposal})
+                self._json(200, {"ok": True, "goals": adv.goals_text_for_ui(), "proposal": adv.preview_proposal(proposal)})
             finally:
                 _PLAN_GEMINI_LOCK.release()
             return
@@ -1414,6 +1742,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "detail": "assignments must be a list"})
                 return
             proposal_id = body.get("proposal_id") if isinstance(body.get("proposal_id"), str) else None
+            current = adv.preview_proposal(adv.latest_proposal())
+            if not current or current.get("proposal_id") != proposal_id:
+                return self._json(409, {"ok": False, "detail": "Draft changed. Reload the plan."})
             try:
                 saved = adv.mark_assignments_applied(assignments=assignments, proposal_id=proposal_id)
             except Exception as exc:
@@ -1509,6 +1840,11 @@ def main() -> int:
     tls_port = hub_tls_port()
     server = ThreadingHTTPServer((host, port), Handler)
     https = _start_https(host, tls_port)
+    try:
+        from ipad_companion import start_ipad
+        start_ipad(BEHAVIOR)
+    except Exception as exc:
+        print(f"iPad companion unavailable ({type(exc).__name__})", flush=True)
     ips = _lan_ips()
     print(f"Focus phone hub v{_HUB_VERSION} on http://{host}:{port}", flush=True)
     if https:

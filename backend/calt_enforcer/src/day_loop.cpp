@@ -1,4 +1,5 @@
 #include "day_loop.h"
+#include "confirmed_study.h"
 
 #include "plan_gate.h"
 #include "policy_db.h"
@@ -266,6 +267,8 @@ int PlannedMinutesToday(int userId) {
 int TrackedProductiveMinutes(const std::wstring& behaviorDir) {
   std::string body = ReadFileUtf8(behaviorDir + L"\\day_rollup.json");
   if (body.empty()) return 0;
+  std::string day;
+  if (!JsonGetString(body, "local_date", &day) || day != LocalDate()) return 0;
   int mins = 0;
   if (JsonGetInt(body, "productive_minutes", &mins)) return mins < 0 ? 0 : mins;
   return 0;
@@ -347,9 +350,8 @@ bool IsoStillActive(const std::string& until, const std::string& now) {
 
 int DailyFocusMinutesFromDoc(const std::string& doc) {
   int focus = 0;
-  JsonGetInt(doc, "daily_focus_minutes", &focus);
-  if (focus <= 0) focus = 180;
-  return focus;
+  if (!JsonGetInt(doc, "daily_focus_minutes", &focus)) return 0;
+  return focus < 0 ? 180 : focus;
 }
 
 int LocalMinutesNow() {
@@ -392,7 +394,12 @@ bool RewriteGoalsObject(ProductivitySoftland& s, bool bible, bool planConfirmed,
     aft.clear();
     eve.clear();
   }
+  std::string manualDate;
+  JsonGetString(s.document_json, "focus_override_for_date", &manualDate);
+  if (manualDate != today) manualDate.clear();
   std::string goalsRaw = std::string("{\"daily_focus_minutes\":") + std::to_string(focusMin) +
+                         ",\"focus_override_for_date\":" + JsonDateLit(manualDate) +
+                         ",\"focus_plan_for_date\":" + JsonDateLit(planConfirmed ? planDate : "") +
                          ",\"goal_met\":" + (goalMet ? "true" : "false") +
                          ",\"bible_done\":" + (bible ? "true" : "false") +
                          ",\"bible_done_for_date\":" + JsonDateLit(bibleDate) +
@@ -559,6 +566,21 @@ bool DayLoopTaskDelete(long long id, int userId) {
   return ok;
 }
 
+// Snapshot the actual saved calendar, not the proposed pacing budget.
+static bool SetConfirmedFocus(ProductivitySoftland& s, const std::wstring& behaviorDir,
+                              const std::string& today) {
+  ConfirmedStudyTime study;
+  if (!ReadStudyTime(gDb, today, study)) return false;
+  const int old = DailyFocusMinutesFromDoc(s.document_json);
+  const int minutes = DateFieldToday(s.document_json, "focus_override_for_date", today)
+      ? old : study.minutes;
+  if (!RewriteGoalsObject(s, true, true, false, minutes, today, today)) return false;
+  DayLoopReconcileFocusTarget(s, behaviorDir, old);
+  return true;
+}
+
+bool DayLoopMaybeGrantGoalFree(const std::wstring& behaviorDir);
+
 std::string DayLoopConfirmPlan(const std::wstring& behaviorDir, std::string* extraOut) {
   ProductivitySoftland s;
   if (!ProductivityLoadSoftland(s)) return "store_load_failed";
@@ -569,8 +591,7 @@ std::string DayLoopConfirmPlan(const std::wstring& behaviorDir, std::string* ext
   // Planning is required. Confirm needs a real today plan — no empty confirm.
   if (PlannedMinutesToday(1) <= 0) return "plan_required";
 
-  int focus = DailyFocusMinutesFromDoc(s.document_json);
-  if (!RewriteGoalsObject(s, true, true, false, focus, today, today)) return "policy_key_missing";
+  if (!SetConfirmedFocus(s, behaviorDir, today)) return "study_target_unavailable";
 
   // Study day: SoftLand + Arm both on (engines stay separate; Confirm couples activation).
   s.softland_enabled = true;
@@ -579,6 +600,7 @@ std::string DayLoopConfirmPlan(const std::wstring& behaviorDir, std::string* ext
 
   bool armed = false;
   if (!ArmHardBlock(behaviorDir, &armed)) return "arm_write_failed";
+  DayLoopMaybeGrantGoalFree(behaviorDir);
   ProductivityBumpSeq();
 
   if (extraOut)
@@ -750,6 +772,21 @@ std::string DayLoopSetBedtime(const std::wstring& behaviorDir, const std::string
   return SaveSoftland(s, behaviorDir);
 }
 
+void DayLoopReconcileFocusTarget(ProductivitySoftland& s, const std::wstring& behaviorDir,
+                                 int previousMinutes) {
+  const int target = DailyFocusMinutesFromDoc(s.document_json);
+  if (target == previousMinutes || target == 0 || TrackedProductiveMinutes(behaviorDir) >= target)
+    return;
+  ProductivityReplaceJsonValue(s.document_json, "goal_met", "false");
+  std::string granted;
+  JsonGetString(s.document_json, "goal_free_granted_date", &granted);
+  if (granted != LocalDate()) return;
+  SetRuntimeString(s, "goal_free_granted_date", "", true);
+  // Only revoke the all-day grant issued by DayLoopMaybeGrantGoalFree.
+  if (s.free_until == EndOfLocalDayIso() && !s.reward_day_active && !ProductivityPassGrantedToday())
+    s.free_until.clear();
+}
+
 bool DayLoopMaybeGrantGoalFree(const std::wstring& behaviorDir) {
   ProductivitySoftland s;
   if (!ProductivityLoadSoftland(s)) return false;
@@ -762,11 +799,21 @@ bool DayLoopMaybeGrantGoalFree(const std::wstring& behaviorDir) {
 
   std::string granted;
   JsonGetString(s.document_json, "goal_free_granted_date", &granted);
-  if (granted == today) return false;
-
   int focus = DailyFocusMinutesFromDoc(s.document_json);
-  int tracked = TrackedProductiveMinutes(behaviorDir);
-  if (tracked < focus) return false;
+  if (granted == today) {
+    // Older builds saved a changed target with goal_met=false but kept the
+    // zero-target grant. Repair it on the first tick after an update.
+    bool met = false;
+    if (focus <= 0 || !JsonGetBool(s.document_json, "goal_met", &met) || met) return false;
+    if (TrackedProductiveMinutes(behaviorDir) < focus) {
+      DayLoopReconcileFocusTarget(s, behaviorDir, -1);
+    } else {
+      ProductivityReplaceJsonValue(s.document_json, "goal_met", "true");
+    }
+    return SaveSoftland(s, behaviorDir).empty();
+  }
+
+  if (focus > 0 && TrackedProductiveMinutes(behaviorDir) < focus) return false;
 
   bool bible = GoalsDoneToday(s.document_json, "bible_done", "bible_done_for_date", today);
   std::string bibleDate = bible ? today : "";
@@ -775,7 +822,9 @@ bool DayLoopMaybeGrantGoalFree(const std::wstring& behaviorDir) {
   SetRuntimeString(s, "goal_free_granted_date", today, false);
   if (!SaveSoftland(s, behaviorDir).empty()) return false;
   DayLoopClearStudyTempKills(behaviorDir);  // drop study-temp cursor.exe; study free pauses the rest
-  ProductivityLedgerAdd("earn", 0, "goal_met free until eod", "day_loop");
+  ProductivityLedgerAdd("earn", 0,
+                        focus == 0 ? "no focus target: free until eod" : "goal_met free until eod",
+                        "day_loop");
   return true;
 }
 
@@ -914,6 +963,13 @@ bool DayLoopTick(const std::wstring& behaviorDir, const std::wstring& dbPath) {
     }
 
     const int plannedMin = PlannedMinutesToday(1);
+
+    // Upgrade already-confirmed plans once, without changing the calendar.
+    if (planToday && bibleToday && plannedMin > 0 &&
+        !DateFieldToday(s.document_json, "focus_plan_for_date", today)) {
+      if (!SetConfirmedFocus(s, behaviorDir, today)) return false;
+      changed = true;
+    }
 
     // Nothing planned is not a finished planning phase. Reopen it, and drop a
     // goal-free window that was granted with an empty plan so Confirm does not

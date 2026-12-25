@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>CALT Shadow Label Tool</title>
+    <style>
+      :root {
+        --bg: #f6f3ee;
+        --ink: #1c1917;
+        --muted: #78716c;
+        --line: #d6d3d1;
+        --accent: #0f766e;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font: 15px/1.45 "Segoe UI", system-ui, sans-serif;
+        color: var(--ink);
+        background: linear-gradient(160deg, #efe8dc, #f7f5f1 40%, #e8eef0);
+        min-height: 100vh;
+      }
+      header {
+        padding: 1.25rem 1.5rem;
+        border-bottom: 1px solid var(--line);
+      }
+      h1 {
+        margin: 0;
+        font-size: 1.35rem;
+        letter-spacing: -0.02em;
+      }
+      .sub {
+        color: var(--muted);
+        margin-top: 0.25rem;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 280px 1fr;
+        gap: 1rem;
+        padding: 1rem 1.5rem 2rem;
+      }
+      .panel {
+        background: rgba(255, 255, 255, 0.72);
+        border: 1px solid var(--line);
+        padding: 1rem;
+      }
+      button,
+      select,
+      input[type="file"] {
+        font: inherit;
+      }
+      button {
+        background: var(--accent);
+        color: #fff;
+        border: 0;
+        padding: 0.45rem 0.8rem;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: transparent;
+        color: var(--ink);
+        border: 1px solid var(--line);
+      }
+      .row {
+        display: flex;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+        margin: 0.5rem 0;
+      }
+      .card {
+        border: 1px solid var(--line);
+        padding: 1rem;
+        margin-bottom: 0.75rem;
+        background: #fff;
+      }
+      .meta {
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+      .title {
+        font-size: 1.05rem;
+        margin: 0.35rem 0;
+      }
+      .labels button {
+        margin-right: 0.35rem;
+        margin-top: 0.35rem;
+      }
+      .labels button.active {
+        outline: 2px solid #134e4a;
+      }
+      .warn {
+        color: #9a3412;
+        font-size: 0.85rem;
+      }
+      #stats {
+        font-size: 0.9rem;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Shadow label tool</h1>
+      <p class="sub">
+        Scores stay hidden while labeling. Labels write to a sidecar keyed by
+        <code>ts + tab_id + nav_seq</code>.
+      </p>
+    </header>
+    <main>
+      <aside class="panel">
+        <p>Open daily JSONL files from Focus behavior dir (multi-select ok).</p>
+        <input id="files" type="file" accept=".jsonl,.json,text/plain" multiple />
+        <div class="row">
+          <button id="loadSidecar" class="secondary" type="button">Load sidecar</button>
+          <button id="exportSidecar" type="button">Export sidecar</button>
+        </div>
+        <input id="sidecarFile" type="file" accept=".json,application/json" hidden />
+        <p id="stats"></p>
+        <p class="warn">Do not peek at sim_* fields — this UI strips them.</p>
+        <label>
+          Domain filter
+          <select id="domainFilter">
+            <option value="">All</option>
+          </select>
+        </label>
+      </aside>
+      <section class="panel" id="list"></section>
+    </main>
+    <script>
+      const LABELS = ["ON_TRACK", "DISTRACTED", "WRONG_BLOCK", "NEUTRAL"];
+      /** @type {any[]} */
+      let rows = [];
+      /** @type {Record<string, string>} */
+      let labels = {};
+
+      function keyOf(r) {
+        return `${r.ts}|${r.tab_id}|${r.nav_seq}`;
+      }
+
+      function stripScores(r) {
+        const {
+          sim_block,
+          sim_goals,
+          sim_anchors,
+          model_id,
+          model_revision,
+          pooling,
+          ...rest
+        } = r;
+        return rest;
+      }
+
+      function refreshStats() {
+        const labeled = Object.keys(labels).length;
+        document.getElementById("stats").textContent = `${rows.length} rows · ${labeled} labeled`;
+      }
+
+      function domainOptions() {
+        const set = new Set(rows.map((r) => r.domain).filter(Boolean));
+        const sel = document.getElementById("domainFilter");
+        const cur = sel.value;
+        sel.innerHTML = `<option value="">All</option>`;
+        [...set].sort().forEach((d) => {
+          const o = document.createElement("option");
+          o.value = d;
+          o.textContent = d;
+          sel.appendChild(o);
+        });
+        sel.value = cur;
+      }
+
+      function render() {
+        const filter = document.getElementById("domainFilter").value;
+        const list = document.getElementById("list");
+        list.innerHTML = "";
+        rows
+          .filter((r) => !filter || r.domain === filter)
+          .forEach((raw) => {
+            const r = stripScores(raw);
+            const k = keyOf(raw);
+            const card = document.createElement("div");
+            card.className = "card";
+            card.innerHTML = `
+              <div class="meta">${r.ts || ""} · tab ${r.tab_id} · nav ${r.nav_seq} · ${r.state || ""}</div>
+              <div class="title">${escapeHtml(r.title || "(no title)")}</div>
+              <div class="meta">${escapeHtml(r.domain || "")} · ${escapeHtml(r.url || "")} · rule ${escapeHtml(r.domain_rule_verdict || "")}</div>
+              <div class="meta">block: ${escapeHtml(r.block_text || "—")} · idle ${escapeHtml(r.idle_state || "")}</div>
+              <div class="labels" data-key="${escapeAttr(k)}"></div>
+            `;
+            const box = card.querySelector(".labels");
+            LABELS.forEach((lab) => {
+              const b = document.createElement("button");
+              b.type = "button";
+              b.textContent = lab;
+              if (labels[k] === lab) b.classList.add("active");
+              b.addEventListener("click", () => {
+                labels[k] = lab;
+                localStorage.setItem("calt_shadow_labels", JSON.stringify(labels));
+                render();
+                refreshStats();
+              });
+              box.appendChild(b);
+            });
+            list.appendChild(card);
+          });
+        refreshStats();
+      }
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+      function escapeAttr(s) {
+        return escapeHtml(s).replace(/'/g, "&#39;");
+      }
+
+      document.getElementById("files").addEventListener("change", async (e) => {
+        const files = [...e.target.files];
+        rows = [];
+        for (const f of files) {
+          const text = await f.text();
+          for (const line of text.split(/\r?\n/)) {
+            if (!line.trim()) continue;
+            try {
+              rows.push(JSON.parse(line));
+            } catch {
+              /* skip */
+            }
+          }
+        }
+        // Stratify hint: keep order but expose domain filter
+        domainOptions();
+        render();
+      });
+
+      document.getElementById("domainFilter").addEventListener("change", render);
+
+      document.getElementById("exportSidecar").addEventListener("click", () => {
+        const blob = new Blob([JSON.stringify({ schema_version: 1, labels }, null, 2)], {
+          type: "application/json",
+        });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "shadow_labels.json";
+        a.click();
+      });
+
+      document.getElementById("loadSidecar").addEventListener("click", () => {
+        document.getElementById("sidecarFile").click();
+      });
+      document.getElementById("sidecarFile").addEventListener("change", async (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        const doc = JSON.parse(await f.text());
+        labels = doc.labels || doc || {};
+        localStorage.setItem("calt_shadow_labels", JSON.stringify(labels));
+        render();
+      });
+
+      try {
+        labels = JSON.parse(localStorage.getItem("calt_shadow_labels") || "{}");
+      } catch {
+        labels = {};
+      }
+    </script>
+  </body>
+</html>

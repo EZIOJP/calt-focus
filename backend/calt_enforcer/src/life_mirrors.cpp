@@ -100,14 +100,33 @@ int ClampInt(double v, int lo, int hi) {
   return n;
 }
 
-std::string EmptyLifeJson(const std::string& day) {
+std::string EmptyLifeJson(const std::string& day, int studyMinutes = 0) {
   return std::string("{\"date\":\"") + day +
-         "\",\"empty\":true,\"source\":\"calt_focus\","
-         "\"sleep_hours\":0,\"sleep_quality\":3,\"exercise_minutes\":0,"
-         "\"water_glasses\":0,\"meals_healthy\":0,\"study_minutes\":0,"
+         "\",\"empty\":" + (studyMinutes > 0 ? "false" : "true") +
+         ",\"source\":\"calt_focus\","
+         "\"sleep_hours\":null,\"sleep_quality\":null,\"exercise_minutes\":0,"
+         "\"water_glasses\":0,\"meals_healthy\":0,\"study_minutes\":" +
+         std::to_string(studyMinutes) + "," +
          "\"tasks_completed\":0,\"deep_work_blocks\":0,\"screen_time_hours\":0,"
          "\"social_media_minutes\":0,\"outdoor_minutes\":0,\"mood_score\":3,"
          "\"stress_level\":3,\"meditation_minutes\":0}";
+}
+
+bool WearableMatchesDay(const std::string& wear, const std::string& day,
+                        bool datedFile = false) {
+  if (wear.empty()) return false;
+  std::string recordedDay;
+  if (ExtractJsonString(wear, "local_date", recordedDay) ||
+      ExtractJsonString(wear, "watch_local_date", recordedDay))
+    return recordedDay == day;
+  return datedFile;
+}
+
+bool IsStaleDerivedLife(const std::string& life, const std::string& day) {
+  std::string writer, synced;
+  return ExtractJsonString(life, "maintained_by", writer) && writer == "calt_enforcer" &&
+         ExtractJsonString(life, "synced_at", synced) && synced.size() >= 10 &&
+         synced.substr(0, 10) < day;
 }
 
 /** Build life daily row from wearable_day.json summary fields. */
@@ -130,7 +149,7 @@ std::string LifeFromWearableSummary(const std::string& day, const std::string& w
   std::string synced;
   if (!ExtractJsonString(wear, "synced_at", synced)) synced = NowIsoLocal();
 
-  int sleepQuality = 3;
+  int sleepQuality = 0;
   if (hasScore) {
     if (sleepScore > 5) sleepQuality = ClampInt(sleepScore / 20.0, 1, 5);
     else sleepQuality = ClampInt(sleepScore, 1, 5);
@@ -140,14 +159,17 @@ std::string LifeFromWearableSummary(const std::string& day, const std::string& w
   int stressLevel = 3;
   if (hasStress && stress > 0) stressLevel = ClampInt(stress / 20.0, 1, 5);
 
-  const bool empty = !hasSleep && !hasSteps && !hasStress;
+  const bool empty = !hasSleep && !hasSteps && !hasStress && studyMinutes <= 0;
   const std::string stepsJson =
       hasSteps ? std::to_string(ClampInt(steps, 0, 200000)) : std::string("null");
   const std::string hrJson = hr > 0 ? std::to_string(ClampInt(hr, 0, 250)) : std::string("null");
+  char sleepHoursJson[32] = "null";
+  if (hasSleep) snprintf(sleepHoursJson, sizeof(sleepHoursJson), "%.2f", sleepHours);
+  const std::string sleepQualityJson = hasScore ? std::to_string(sleepQuality) : "null";
   char buf[768];
   snprintf(buf, sizeof(buf),
            "{\"date\":\"%s\",\"empty\":%s,\"source\":\"%s\","
-           "\"sleep_hours\":%.2f,\"sleep_quality\":%d,\"exercise_minutes\":%d,"
+           "\"sleep_hours\":%s,\"sleep_quality\":%s,\"exercise_minutes\":%d,"
            "\"water_glasses\":0,\"meals_healthy\":0,\"study_minutes\":%d,"
            "\"tasks_completed\":0,\"deep_work_blocks\":0,\"screen_time_hours\":0,"
            "\"social_media_minutes\":0,\"outdoor_minutes\":0,\"mood_score\":3,"
@@ -155,7 +177,7 @@ std::string LifeFromWearableSummary(const std::string& day, const std::string& w
            "\"steps\":%s,\"hr_last\":%s,\"synced_at\":\"%s\","
            "\"maintained_by\":\"calt_enforcer\"}",
            day.c_str(), empty ? "true" : "false", source.c_str(),
-           hasSleep ? sleepHours : 0.0, sleepQuality, exercise, studyMinutes, stressLevel,
+           sleepHoursJson, sleepQualityJson.c_str(), exercise, studyMinutes, stressLevel,
            stepsJson.c_str(), hrJson.c_str(), synced.c_str());
   return buf;
 }
@@ -217,7 +239,6 @@ void PublishLifeMirrors(const std::wstring& behaviorDir) {
       Join(Join(behaviorDir, L"wearable_days"), std::wstring(today.begin(), today.end()) + L".json"));
   const std::string wearMirror = ReadFileUtf8(Join(behaviorDir, L"wearable_day.json"));
   auto wearScore = [](const std::string& w) -> int {
-    if (w.empty()) return -1;
     int s = 0;
     double v = 0;
     if (ExtractJsonNumber(w, "sleep_hours", v) && v > 0) s += 4;
@@ -225,12 +246,23 @@ void PublishLifeMirrors(const std::wstring& behaviorDir) {
     if (w.find("\"sleep\"") != std::string::npos) s += 1;
     return s;
   };
-  std::string wearToday =
-      wearScore(wearMirror) >= wearScore(wearDayFile) ? wearMirror : wearDayFile;
-  if (wearToday.empty()) wearToday = !wearMirror.empty() ? wearMirror : wearDayFile;
+  const bool validMirror = WearableMatchesDay(wearMirror, today);
+  const bool validDayFile = WearableMatchesDay(wearDayFile, today, true);
+  std::string wearToday;
+  if (validMirror && (!validDayFile || wearScore(wearMirror) >= wearScore(wearDayFile)))
+    wearToday = wearMirror;
+  else if (validDayFile)
+    wearToday = wearDayFile;
 
   std::string lifeToday = ReadFileUtf8(Join(daysDir, std::wstring(today.begin(), today.end()) + L".json"));
   if (lifeToday.empty()) lifeToday = ReadFileUtf8(Join(behaviorDir, L"life_today.json"));
+  std::string lifeDate;
+  if (!ExtractJsonString(lifeToday, "date", lifeDate))
+    ExtractJsonString(lifeToday, "local_date", lifeDate);
+  std::string lifeSource;
+  ExtractJsonString(lifeToday, "source", lifeSource);
+  if (lifeDate != today || lifeSource == "calt_focus" || IsStaleDerivedLife(lifeToday, today))
+    lifeToday.clear();
 
   if (!wearToday.empty()) {
     // Rebuild today's life from watch summary + day_rollup study minutes.
@@ -240,7 +272,7 @@ void PublishLifeMirrors(const std::wstring& behaviorDir) {
   } else if (!lifeToday.empty()) {
     WriteBehaviorMirrorFile(behaviorDir, L"life_today.json", lifeToday);
   } else {
-    lifeToday = EmptyLifeJson(today);
+    lifeToday = EmptyLifeJson(today, studyMins);
     WriteUtf8File(Join(daysDir, std::wstring(today.begin(), today.end()) + L".json"), lifeToday);
     WriteBehaviorMirrorFile(behaviorDir, L"life_today.json", lifeToday);
   }
@@ -252,13 +284,14 @@ void PublishLifeMirrors(const std::wstring& behaviorDir) {
   for (int i = 13; i >= 0; --i) {
     const std::string day = LocalDateStr(-i);
     std::string row = ReadFileUtf8(Join(daysDir, std::wstring(day.begin(), day.end()) + L".json"));
+    if (IsStaleDerivedLife(row, day)) row.clear();
     if (row.empty() && day == today) row = lifeToday;
     if (row.empty()) {
       // Derive from wearable_days/{day}.json when life row missing.
       const std::string wear =
           ReadFileUtf8(Join(Join(behaviorDir, L"wearable_days"),
                             std::wstring(day.begin(), day.end()) + L".json"));
-      if (!wear.empty()) {
+      if (WearableMatchesDay(wear, day, true)) {
         row = LifeFromWearableSummary(day, wear, day == today ? studyMins : 0);
         WriteUtf8File(Join(daysDir, std::wstring(day.begin(), day.end()) + L".json"), row);
       } else {
@@ -274,7 +307,10 @@ void PublishLifeMirrors(const std::wstring& behaviorDir) {
   // sleep_windows.json — Zepp start_min/end_min are often absolute minutes from the
   // watch local_date midnight (can be >1440, e.g. 1817→06:17 next day). Never clamp
   // those into 0..1439 (that painted a fake 23:59→full-day bar).
-  if (!wearToday.empty()) {
+  std::string wearSource;
+  ExtractJsonString(wearToday, "source", wearSource);
+  // ZeppBridge already maintains the historical windows from measured timestamps.
+  if (!wearToday.empty() && wearSource != "zeppbridge") {
     double hours = 0;
     double totalMin = 0;
     double startMinWatch = -1;
@@ -289,10 +325,7 @@ void PublishLifeMirrors(const std::wstring& behaviorDir) {
       ExtractJsonNumber(sleepFrag, "end_min", endMinWatch);
     }
     if (!hasH && totalMin > 0) hours = totalMin / 60.0;
-    if (hours <= 0 && totalMin <= 0 && !(startMinWatch >= 0 && endMinWatch >= 0)) {
-      WriteBehaviorMirrorFile(behaviorDir, L"sleep_windows.json",
-                              "{\"schema_version\":1,\"windows\":[],\"updated_at\":null}");
-    } else {
+    if (startMinWatch >= 0 && endMinWatch >= 0 && endMinWatch != startMinWatch) {
       auto addMinsToYmd = [](const std::string& ymd, int absMin, char* out, size_t outN) {
         if (ymd.size() < 10 || outN < 20) {
           if (outN) out[0] = 0;
@@ -356,14 +389,6 @@ void PublishLifeMirrors(const std::wstring& behaviorDir) {
           addMinsToYmd(baseDay, eAbs, endIso, sizeof(endIso));
           mins = eAbs - sAbs;
         }
-        if (strlen(endIso) >= 10) windowDate = std::string(endIso, 10);
-      } else {
-        mins = totalMin > 0 ? ClampInt(totalMin, 1, 16 * 60)
-                            : ClampInt(hours * 60.0, 1, 16 * 60);
-        // Duration-only: bedtime-anchored overnight (23:00 → +duration).
-        const int startMin = 23 * 60;
-        addMinsToYmd(today, -(24 * 60 - startMin), startIso, sizeof(startIso));
-        addMinsToYmd(today, -(24 * 60 - startMin) + mins, endIso, sizeof(endIso));
         if (strlen(endIso) >= 10) windowDate = std::string(endIso, 10);
       }
       if (mins <= 0) mins = ClampInt(hours * 60.0, 1, 16 * 60);

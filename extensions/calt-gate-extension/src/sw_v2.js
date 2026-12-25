@@ -135,6 +135,7 @@ export function gateV2OnNav(tabId, url, title, meta) {
   st.navId = (st.navId || 0) + 1;
   const navId = st.navId;
   st.url = dest;
+  st.pageUrl = url;
   // Fresh page: never carry a prior LOCK/WATCH onto the next navigation
   // (e.g. YouTube lock sticking when the same tab opens scaler.com).
   st.images = {};
@@ -157,6 +158,7 @@ async function evaluateTab(tabId, navId, url, title, meta) {
     appealGrant = false;
   }
 
+  if (navState.get(tabId) !== st || st.navId !== navId) return null;
   const input = {
     url,
     title,
@@ -170,7 +172,7 @@ async function evaluateTab(tabId, navId, url, title, meta) {
     images: st.images || {},
     quinn: meta.quinn || null,
     appealGrant,
-    priorScore: (st.scoreVerdict && st.scoreVerdict.score) || 0,
+    // Recompute each observation. mergeMonotonic retains the previous peak.
   };
 
   let verdict = decide(input);
@@ -192,14 +194,14 @@ async function evaluateTab(tabId, navId, url, title, meta) {
   }
   if (verdict.verdict === "WATCH") {
     try {
-      api.tabs.sendMessage(tabId, {
+      await api.tabs.sendMessage(tabId, {
         type: "GATE_V2_WATCH",
-        blur: true,
+        blur: GATE_V2.image.enabled !== false,
         scannerOffline: Boolean((st.images || {}).scannerOffline),
         navId,
       });
     } catch (e) {
-      /* no content script */
+      // Navigation can remove the content script before delivery.
     }
   }
   return verdict;
@@ -209,6 +211,7 @@ export async function gateV2OnImageSignal(tabId, payload) {
   const st = navState.get(tabId);
   if (!st) return null;
   if (payload.navId != null && payload.navId !== st.navId) return null;
+  if (payload.url && payload.url !== st.pageUrl) return null;
   const img = st.images || {};
   img.maxPornHentai = Math.max(img.maxPornHentai || 0, Number(payload.pornHentai) || 0);
   img.maxSexy = Math.max(img.maxSexy || 0, Number(payload.sexy) || 0);
@@ -227,7 +230,7 @@ export async function gateV2OnImageSignal(tabId, payload) {
 
 export async function gateV2OnContentScore(tabId, payload) {
   const st = navState.get(tabId);
-  if (!st) return null;
+  if (!st || (payload.url && payload.url !== st.pageUrl)) return null;
   return evaluateTab(tabId, st.navId, payload.url || st.url || "", payload.title || "", {
     mode: payload.mode,
     softlandEnabled: payload.softlandEnabled,
@@ -314,31 +317,22 @@ export async function gateV2HandleMessage(msg, sender, sendResponse) {
     void handleAppealRequest(api.storage, msg).then((r) => sendResponse(r));
     return true;
   }
-  if (msg.type === "GATE_V2_IMAGE_RESULT") {
-    const tabId = sender.tab && sender.tab.id;
-    void gateV2OnImageSignal(tabId, msg).then((v) => {
-      if (v && v.verdict === "LOCK" && !GATE_V2.shadowOnly && typeof tabId === "number") {
-        const target = gateV2LockedUrl(
-          api.runtime.getURL(""),
-          msg.url || (navState.get(tabId) || {}).url,
-          v.reasons,
-          v.hard,
-        );
-        void api.tabs.update(tabId, { url: target });
+  if (msg.type === "GATE_V2_IMAGE_RESULT" || msg.type === "GATE_V2_CONTENT") {
+    const tabId = sender.tab?.id;
+    const current = navState.get(tabId);
+    const navId = current?.navId;
+    const evaluate = msg.type === "GATE_V2_IMAGE_RESULT" ? gateV2OnImageSignal : gateV2OnContentScore;
+    void evaluate(tabId, msg).then(async (v) => {
+      if (v?.verdict === "LOCK" && !GATE_V2.shadowOnly && typeof tabId === "number") {
+        const tab = await api.tabs.get(tabId);
+        if (current && current.navId === navId && navState.get(tabId) === current &&
+            (tab.pendingUrl || tab.url) === current.pageUrl) {
+          const target = gateV2LockedUrl(api.runtime.getURL(""), current.pageUrl, v.reasons, v.hard);
+          await api.tabs.update(tabId, { url: target });
+        }
       }
       sendResponse({ ok: true, verdict: v });
-    });
-    return true;
-  }
-  if (msg.type === "GATE_V2_CONTENT") {
-    const tabId = sender.tab && sender.tab.id;
-    void gateV2OnContentScore(tabId, msg).then((v) => {
-      if (v && v.verdict === "LOCK" && !GATE_V2.shadowOnly && typeof tabId === "number") {
-        const target = gateV2LockedUrl(api.runtime.getURL(""), msg.url || "", v.reasons, v.hard);
-        void api.tabs.update(tabId, { url: target });
-      }
-      sendResponse({ ok: true, verdict: v });
-    });
+    }).catch(() => sendResponse({ok:false, reason:"tab_unavailable"}));
     return true;
   }
   if (msg.type === "GATE_V2_CLASSIFY_URL") {

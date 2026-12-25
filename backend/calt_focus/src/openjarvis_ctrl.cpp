@@ -219,6 +219,10 @@ std::wstring SanitizeModel(const std::string& model) {
 
 OpenJarvisHostStatus OpenJarvisHostProbe() {
   OpenJarvisHostStatus st;
+  if (kOpenJarvisHardOff) {
+    st.error = "disabled";
+    return st;
+  }
   st.jarvis_exe = NarrowUtf8(FindJarvisExe());
   st.pid = PidFromServerJson();
   st.reachable = HealthOk();
@@ -226,6 +230,10 @@ OpenJarvisHostStatus OpenJarvisHostProbe() {
 }
 
 bool OpenJarvisHostEnsure(const std::string& model, std::string* err) {
+  if (kOpenJarvisHardOff) {
+    if (err) *err = "openjarvis_disabled";
+    return false;
+  }
   if (HealthOk()) return true;
   const std::wstring exe = FindJarvisExe();
   if (exe.empty()) {
@@ -261,6 +269,8 @@ bool OpenJarvisHostEnsure(const std::string& model, std::string* err) {
 }
 
 bool OpenJarvisHostStop(std::string* err) {
+  // Nothing of ours can be running while hard-off; treat stop as a no-op success.
+  if (kOpenJarvisHardOff) return true;
   const std::wstring exe = FindJarvisExe();
   if (exe.empty()) {
     if (err) *err = "jarvis_exe_missing";

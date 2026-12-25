@@ -172,13 +172,15 @@ if ($svc) {
   Write-Host '  service not installed'
 }
 
-# Disable scheduled-task keep-alive if present
-Get-ScheduledTask -TaskName 'CALT Enforcer' -ErrorAction SilentlyContinue | ForEach-Object {
-  try {
-    Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
-    Disable-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue | Out-Null
-    Write-Host "  disabled scheduled task: $($_.TaskName)"
-  } catch {}
+# Disable scheduled-task keep-alive if present (legacy + combined permanent watchdog)
+foreach ($tn in @('CALT Enforcer', 'CALTFocusPermanent')) {
+  Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue | ForEach-Object {
+    try {
+      Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
+      Disable-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue | Out-Null
+      Write-Host "  disabled scheduled task: $($_.TaskName)"
+    } catch {}
+  }
 }
 
 # 4) Kill processes

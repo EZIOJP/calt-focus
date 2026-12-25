@@ -41,12 +41,13 @@ def empty_day_summary(day: str) -> dict[str, Any]:
         "sit_hint_sec": 0.0,
         "stand_hint_sec": 0.0,
         "eye_rest_nudges": 0,
+        "by_hour": {},
         "updated_at": None,
     }
 
 
 def apply_sample(summary: dict[str, Any], sample: dict[str, Any], dt_sec: float) -> None:
-    dt = max(0.05, min(5.0, float(dt_sec)))
+    dt = max(0.0, min(5.0, float(dt_sec)))
     summary["samples"] = int(summary.get("samples") or 0) + 1
     if sample.get("present"):
         summary["present_sec"] = float(summary.get("present_sec") or 0) + dt
@@ -71,11 +72,38 @@ def apply_sample(summary: dict[str, Any], sample: dict[str, Any], dt_sec: float)
         summary["distance_sum"] = float(summary.get("distance_sum") or 0) + float(dist)
         summary["distance_n"] = int(summary.get("distance_n") or 0) + 1
     hint = str(sample.get("sit_stand_hint") or "")
-    if hint == "sit":
+    if sample.get("present") and not sample.get("calibrating") and hint == "sit":
         summary["sit_hint_sec"] = float(summary.get("sit_hint_sec") or 0) + dt
-    elif hint == "stand":
+    elif sample.get("present") and not sample.get("calibrating") and hint == "stand":
         summary["stand_hint_sec"] = float(summary.get("stand_hint_sec") or 0) + dt
-    summary["updated_at"] = datetime.now().isoformat(timespec="seconds")
+
+    # Hourly posture + attention buckets for anti-burnout timetable allocation.
+    now_dt = datetime.now()
+    hk = f"{now_dt.hour:02d}"
+    by_hour = summary.setdefault("by_hour", {})
+    hb = by_hour.get(hk)
+    if not isinstance(hb, dict):
+        hb = {
+            "present_sec": 0.0,
+            "slouch_sec": 0.0,
+            "attention_sum": 0.0,
+            "attention_n": 0,
+            "posture_sum": 0.0,
+            "posture_n": 0,
+        }
+        by_hour[hk] = hb
+    if sample.get("present"):
+        hb["present_sec"] = float(hb.get("present_sec") or 0) + dt
+    if isinstance(attn, (int, float)):
+        hb["attention_sum"] = float(hb.get("attention_sum") or 0) + float(attn)
+        hb["attention_n"] = int(hb.get("attention_n") or 0) + 1
+    if isinstance(post, (int, float)):
+        hb["posture_sum"] = float(hb.get("posture_sum") or 0) + float(post)
+        hb["posture_n"] = int(hb.get("posture_n") or 0) + 1
+        if float(post) < 45:
+            hb["slouch_sec"] = float(hb.get("slouch_sec") or 0) + dt
+
+    summary["updated_at"] = now_dt.isoformat(timespec="seconds")
 
 
 def finalize_day(summary: dict[str, Any]) -> dict[str, Any]:
@@ -100,7 +128,8 @@ class MirrorWriter:
         self.latest_path = self.behavior / "body_care.json"
         self.day = date.today().isoformat()
         self.summary = self._load_day(self.day)
-        self._last_ts = time.time()
+        self._last_ts = None
+        self._last_hint = None
 
     def _day_path(self, day: str) -> Path:
         return self.days_dir / f"{day}.json"
@@ -120,14 +149,21 @@ class MirrorWriter:
         calibration: dict[str, Any] | None = None,
         control: dict[str, Any] | None = None,
     ) -> None:
-        now = time.time()
-        dt = now - self._last_ts
+        now = time.monotonic()
+        dt = now - self._last_ts if self._last_ts is not None else 0.0
+        if dt > 2.5:
+            dt = 0.0
         self._last_ts = now
         today = date.today().isoformat()
         if today != self.day:
+            dt = 0.0
             self.day = today
             self.summary = self._load_day(today)
-        apply_sample(self.summary, sample, dt)
+        hint = sample.get("sit_stand_hint") if sample.get("present") and not sample.get("calibrating") else None
+        # Only credit intervals bounded by two matching readings.
+        apply_sample(self.summary, sample if hint == self._last_hint else
+                     {**sample, "sit_stand_hint": "unknown"}, dt)
+        self._last_hint = hint
         day_out = finalize_day(self.summary)
         _atomic_write(self._day_path(self.day), day_out)
 
@@ -141,3 +177,11 @@ class MirrorWriter:
             "control": control or {},
         }
         _atomic_write(self.latest_path, payload)
+
+    def write_status(self, control: dict[str, Any]) -> None:
+        _atomic_write(self.latest_path, {
+            "schema": 1,
+            "source": "bodycare_sidecar",
+            "updated_at": datetime.now().isoformat(timespec="seconds"),
+            "control": control,
+        })

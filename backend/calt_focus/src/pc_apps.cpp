@@ -54,7 +54,7 @@ bool IsProtected(const std::string& exeLower) {
       "explorer.exe",     "csrss.exe",         "winlogon.exe",     "services.exe",
       "lsass.exe",        "svchost.exe",       "system",           "smss.exe",
       "dwm.exe",          "fontdrvhost.exe",   "calt_focus.exe",   "calt_enforcer.exe",
-      "calt_msg_host.exe","calt_sync_host.exe","msedgewebview2.exe","cursor.exe",
+      "calt_msg_host.exe","msedgewebview2.exe","cursor.exe",
       "code.exe",         "devenv.exe",
   };
   for (const char* p : kProt) {

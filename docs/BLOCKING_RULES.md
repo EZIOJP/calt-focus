@@ -357,9 +357,9 @@ foreground minutes are used, then closes it until local midnight.
   day, or pass does not give the minutes back.
 - **Earned balance no longer buys app time.** `softland.spend_free` returns
   `spend_retired`. The study-goal free window pauses Arm, so games and apps on
-  the kill list can open. A shorter free window (the 1-hour closeout, a plan
-  free block) still opens sites only. Time limits still close an app once its
-  own minutes are spent.
+  the kill list can open. A plan free block (below) also pauses Arm for its
+  length. The 1-hour closeout still opens sites only. Time limits still close
+  an app once its own minutes are spent.
 
 ---
 
@@ -492,6 +492,18 @@ Landing: `DayLoopLanding` — tasks, SoftLand/Site-block mode, planned vs tracke
 **Dual-gate 1h free** (`day.evaluate_close`, **manual only**): checkboxes done (or zero tasks) **and** tracked ≥ 50% of today’s planned non-free block minutes **and** tracked ≥ daily focus goal → `free_until = now+60m` once per day. Dual-gate alone must not open YouTube while the daily goal is unmet. No SoftLand time-extend on incomplete tasks. **No plan carry-forward** — `plan.import_from_date` / `plan.roll_forward` return `carry_disabled`; shutdown may drop or leave-on-today only.
 
 **Confirm plan** is required. Due Bible slots (morning always, afternoon from 12:00, evening from 17:00) **and** ≥1 non-free planned minute (`plan_required` / `bible_required`). `planning_enabled` is forced on. An empty confirm is reopened and does not keep a goal-free window. Arm stays off until Confirm. SoftLand stays **on** for the host gate. **Follow** (`ApplyActivePlanToSoftland`) runs only when `plan_confirmed_for_date == today`.
+
+**Block-based gate (Follow).** Every 60s the enforcer finds the planner block running now (`planner_blocks` are stored in UTC, so the lookup compares against UTC now) and writes `runtime.plan_block {id, mode, title, category, until}`. `until` is local time like the other runtime fields. `GateModeForBlock` maps the block, checking rules in this order:
+- **study**: category `spiritual`, or a Bible, prayer, Proverbs, or psalm title.
+- **study**: category `study`, `coursework`, or `work`, or a "scaler" title.
+- **study**: a sleep title.
+- **free**: category `break`, `free`, `reward`, `leisure`, `rest`, `downtime`, `relax`, or `buffer`, or a free time, relax, break, or chill title.
+- **free**: category `food` or `meal`, or a breakfast, lunch, dinner, meal, or snack title.
+- **none** otherwise. The block doesn't change SoftLand mode; time rules apply.
+
+A **free** block extends `free_until` to the block end, so sites open, and `DayLoopPlanFreeBlockOpen()` pauses Arm kills (`TickKills`) for the block's length. Lunch and breaks are real free time. A free block does **not** open anything while any of these hold: bedtime, incubation, emergency, the Bible ritual is pending, or the plan isn't confirmed today. Porn and sensitive-host rules and daily app limits stay on in free blocks.
+
+**Phone bridge.** The Python phone hub (`scripts/run/start_phone_hub.bat`, port **8767** and HTTPS 8768; `calt_sync_host` keeps 8765) serves read-only `GET /api/focus/now` (effective gate mode, block, next block) and `GET /api/focus/bible`. `POST /api/focus/bible/done` goes through the enforcer pipe op `bible.devotion.done`, so slot timing rules still apply. `POST /api/phone/day` writes `behavior/phone_days/{date}.json` (phone screen minutes, unlocks, top apps, spend). The phone cannot arm, disarm, or change SoftLand.
 
 **Bedtime (strict sleep):** `softland.set_bedtime` → tick sets `bedtime_active` → Focus `BedtimeOverlay`. While active: SoftLand mode forced to **study** (Focus / watch sites blocked; SoftLand kept on); Arm kill pause from free/study-free is **suppressed** so Armed apps stay killed. **Emergency:** `softland.emergency_winddown` (confirm `EMERGENCY`) opens web minus distraction lists; Arm keeps game kills.
 

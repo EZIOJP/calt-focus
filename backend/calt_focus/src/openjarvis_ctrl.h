@@ -12,6 +12,12 @@ struct OpenJarvisHostStatus {
   std::string error;
 };
 
+/**
+ * Permanent hard-off (user decision, 2026-11-30): Jarvis / OpenJarvis / local Qwen
+ * never starts, probes, or receives requests from Focus. Not a UI setting.
+ */
+constexpr bool kOpenJarvisHardOff = true;
+
 OpenJarvisHostStatus OpenJarvisHostProbe();
 /** Start daemon if down. model e.g. qwen3.5:2b (empty = default). */
 bool OpenJarvisHostEnsure(const std::string& model, std::string* err);

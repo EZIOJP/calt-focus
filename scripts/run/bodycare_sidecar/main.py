@@ -27,6 +27,7 @@ from calibration import CalibrationStore
 from control import ControlState, start_control_server
 from mirrors import MirrorWriter, repo_behavior_dir
 from vision import VisionEngine
+from phone_legs import fuse
 
 
 def main() -> int:
@@ -45,6 +46,7 @@ def main() -> int:
         help="Record standing upper-body baseline (~4s)",
     )
     ap.add_argument("--preview", action="store_true", help="Show OpenCV preview window")
+    ap.add_argument("--check-camera", action="store_true", help="Check a frame and exit without writing data")
     ap.add_argument("--behavior-dir", type=Path, default=None)
     ap.add_argument(
         "--control-port",
@@ -67,12 +69,50 @@ def main() -> int:
     cal_path = behavior / "body_care_calibration.json"
     cal = CalibrationStore(cal_path)
     writer = MirrorWriter(behavior)
-    engine = VisionEngine(cal)
     ctrl = ControlState(port=max(0, int(args.control_port)))
     ctrl.bind_calibration(cal.as_public)
-    server = None
-    if ctrl.port > 0:
-        server = start_control_server(ctrl)
+
+    cap = None
+    for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY):
+        candidate = cv2.VideoCapture(args.camera, backend)
+        if candidate.isOpened():
+            for _ in range(8):
+                ok, frame = candidate.read()
+                if ok and frame is not None:
+                    cap = candidate
+                    del frame
+                    break
+                time.sleep(0.05)
+        if cap is not None:
+            break
+        candidate.release()
+    if cap is None:
+        ctrl.camera_state = "unavailable"
+        ctrl.last_error = f"Camera {args.camera} did not deliver frames. Check Windows privacy settings and close other camera apps."
+        if not args.check_camera:
+            writer.write_status(ctrl.as_public())
+        print(ctrl.last_error, file=sys.stderr, flush=True)
+        return 1
+    if args.check_camera:
+        cap.release()
+        print(f"Camera {args.camera} delivered a frame.", flush=True)
+        return 0
+    try:
+        engine = VisionEngine(cal)
+    except Exception as exc:
+        cap.release()
+        ctrl.camera_state = "unavailable"
+        ctrl.last_error = f"Vision could not start: {exc}"
+        writer.write_status(ctrl.as_public())
+        raise
+    ctrl.camera_state = "live"
+    server = start_control_server(ctrl) if ctrl.port > 0 else None
+    if ctrl.port > 0 and server is None:
+        ctrl.camera_state = "unavailable"
+        writer.write_status(ctrl.as_public())
+        engine.close()
+        cap.release()
+        return 1
 
     # Seed CLI calibrate into the same control state (keeps one code path).
     oneshot = bool(args.oneshot_exit or args.calibrate_sit or args.calibrate_stand)
@@ -83,13 +123,6 @@ def main() -> int:
     if args.calibrate_stand:
         ctrl.request("stand")
 
-    cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
-    if not cap.isOpened():
-        cap = cv2.VideoCapture(args.camera)
-    if not cap.isOpened():
-        print(f"ERROR: cannot open camera {args.camera}", file=sys.stderr)
-        return 1
-
     interval = 1.0 / max(0.5, min(10.0, args.hz))
     print(
         f"bodycare_sidecar started · camera={args.camera} · hz={args.hz} · "
@@ -98,26 +131,50 @@ def main() -> int:
     )
 
     last_write = 0.0
+    last_frame = time.monotonic()
+    previous = None
+
+    def complete(mode: str) -> str | None:
+        nonlocal previous
+        saved = previous
+        previous = None
+        return cal.finish(mode, saved) if saved is not None else "No usable camera frames. Try again."
+
     try:
         while True:
             ok, frame = cap.read()
             if not ok or frame is None:
+                ctrl.finish_if_due(complete)
+                if time.monotonic() - last_frame > 3 and ctrl.camera_state == "live":
+                    ctrl.camera_state = "unavailable"
+                    ctrl.last_error = "Camera stopped delivering frames."
+                    writer.write_status(ctrl.as_public())
                 time.sleep(0.05)
                 continue
+            last_frame = time.monotonic()
+            if ctrl.camera_state != "live":
+                ctrl.camera_state = "live"
+                ctrl.last_error = None
             now = time.time()
             calibrating, active_posture = ctrl.active()
+            mode = "neutral" if calibrating else active_posture
+            if mode and previous is None:
+                previous = cal.begin(mode)
             sample = engine.process(
                 frame,
-                calibrate=calibrating,
+                calibrate=calibrating or bool(mode and mode.startswith("screen")),
                 calibrate_posture=active_posture,
+                preview=last_frame < ctrl.preview_until,
             )
             sample["ts"] = datetime.now().isoformat(timespec="seconds")
             sample["calibrating"] = ctrl.as_public().get("calibrating")
+            fuse(sample, engine.preview_frame, ctrl.phone.status())
+            ctrl.preview_frame = engine.preview_frame
+            ctrl.preview_time = last_frame
 
-            done = ctrl.finish_if_due()
+            done = ctrl.finish_if_due(complete)
             if done:
-                cal.save()
-                print(f"Calibration ({done}) saved → {cal_path}", flush=True)
+                print(ctrl.last_error or f"Calibration ({done}) saved to {cal_path}", flush=True)
                 # Bat one-shot: exit after CLI-triggered session completes.
                 if oneshot and (
                     (args.calibrate and done == "neutral")
@@ -125,7 +182,7 @@ def main() -> int:
                     or (args.calibrate_stand and done == "stand")
                 ):
                     del frame
-                    break
+                    return 1 if ctrl.last_error else 0
 
             if now - last_write >= interval:
                 last_write = now

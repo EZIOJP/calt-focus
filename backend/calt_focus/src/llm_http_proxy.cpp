@@ -1,5 +1,7 @@
 #include "llm_http_proxy.h"
 
+#include "openjarvis_ctrl.h"
+
 #include <windows.h>
 #include <winhttp.h>
 
@@ -87,16 +89,16 @@ bool ParseHttpUrl(const std::string& url, bool* https, std::wstring* host, INTER
 bool LlmHttpUrlAllowed(const std::string& url) {
   const std::string u = ToLower(url);
   auto starts = [&](const char* p) { return u.rfind(p, 0) == 0; };
-  if (starts("http://127.0.0.1:8000/") || starts("http://127.0.0.1:8000?") || u == "http://127.0.0.1:8000")
-    return true;
-  if (starts("http://localhost:8000/") || starts("http://localhost:8000?") || u == "http://localhost:8000")
-    return true;
-  if (starts("http://127.0.0.1:11434/") || starts("http://127.0.0.1:11434?") ||
-      u == "http://127.0.0.1:11434")
-    return true;
-  if (starts("http://localhost:11434/") || starts("http://localhost:11434?") ||
-      u == "http://localhost:11434")
-    return true;
+  // Local OpenJarvis (:8000) and Ollama Qwen (:11434) are permanently off (kOpenJarvisHardOff).
+  // Refuse them here so no caller (Focus UI, Telegram, msg_host) can reach the local model.
+  const bool localQwenOrJarvis =
+      starts("http://127.0.0.1:8000/") || starts("http://127.0.0.1:8000?") ||
+      u == "http://127.0.0.1:8000" || starts("http://localhost:8000/") ||
+      starts("http://localhost:8000?") || u == "http://localhost:8000" ||
+      starts("http://127.0.0.1:11434/") || starts("http://127.0.0.1:11434?") ||
+      u == "http://127.0.0.1:11434" || starts("http://localhost:11434/") ||
+      starts("http://localhost:11434?") || u == "http://localhost:11434";
+  if (localQwenOrJarvis) return !kOpenJarvisHardOff;
   if (starts("https://openrouter.ai/")) return true;
   // NVIDIA NIM / NVCF TTS endpoints (magpie-tts-multilingual etc.)
   if (starts("https://") &&

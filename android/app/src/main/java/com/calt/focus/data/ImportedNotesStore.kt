@@ -156,7 +156,7 @@ object StudyShortsStore {
     ) {
         if (text.isBlank()) return
         // Cap size so SharedPreferences stays light; Study Shorts only need a few cards.
-        val clipped = if (text.length > 120_000) text.take(120_000) else text
+        val clipped = if (text.length > 400_000) text.take(400_000) else text
         val o = JSONObject()
             .put("path", sourcePath)
             .put("title", title)

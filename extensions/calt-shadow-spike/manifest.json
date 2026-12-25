@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "CALT Shadow Spike (Step 0)",
+  "version": "0.0.5",
+  "description": "Throwaway Step 0: bge-small in Edge offscreen. Clear all Errors (list is cumulative).",
+  "permissions": ["offscreen", "storage"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Run shadow spike" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  }
+}

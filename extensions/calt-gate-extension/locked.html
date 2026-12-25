@@ -1,286 +1,76 @@
-﻿<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CALT — This tab locked</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-family: "Segoe UI", system-ui, sans-serif;
-      background:
-        radial-gradient(ellipse 80% 50% at 50% -10%, rgba(245, 158, 11, 0.12), transparent 55%),
-        #0a0a0f;
-      color: #e8e8f0;
-      padding: 24px;
-    }
-    .card {
-      max-width: 480px;
-      width: 100%;
-      border: 1px solid rgba(255,255,255,0.1);
-      border-radius: 16px;
-      padding: 28px;
-      background: rgba(255,255,255,0.03);
-    }
-    .eyebrow {
-      font-size: 0.65rem;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-      color: #6b6b80;
-      margin-bottom: 10px;
-    }
-    h1 { font-size: 1.25rem; margin-bottom: 10px; color: #fbbf24; }
-    p { font-size: 0.9rem; line-height: 1.5; color: #a1a1b5; margin-bottom: 12px; }
-    .meta { font-size: 0.8rem; color: #6b6b80; margin-bottom: 16px; }
-    .section-label {
-      font-size: 0.65rem;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-      color: #6b6b80;
-      margin: 18px 0 10px;
-    }
-    .stats {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-    }
-    .stat {
-      border: 1px solid rgba(255,255,255,0.08);
-      border-radius: 10px;
-      padding: 10px 12px;
-      background: rgba(0,0,0,0.25);
-    }
-    .stat.wide { grid-column: 1 / -1; }
-    .stat .k {
-      font-size: 0.65rem;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
-      color: #6b6b80;
-      margin-bottom: 4px;
-    }
-    .stat .v {
-      font-size: 1.05rem;
-      font-weight: 650;
-      color: #e8e8f0;
-    }
-    .stat .v.accent { color: #fbbf24; }
-    .stat .v.muted { color: #8b8ba0; font-size: 0.9rem; font-weight: 500; }
-    .bar {
-      margin-top: 8px;
-      height: 6px;
-      border-radius: 99px;
-      background: #1a1a28;
-      overflow: hidden;
-    }
-    .bar > span {
-      display: block;
-      height: 100%;
-      background: linear-gradient(90deg, #d97706, #fbbf24);
-      border-radius: 99px;
-      width: 0%;
-      transition: width 0.35s ease;
-    }
-    .links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
-    a.link {
-      display: inline-block;
-      padding: 9px 12px;
-      border-radius: 8px;
-      text-decoration: none;
-      font-size: 0.82rem;
-      font-weight: 600;
-      color: #e8e8f0;
-      background: #1e1e32;
-      border: 1px solid #333348;
-    }
-    a.link.primary {
-      background: #f59e0b;
-      color: #111;
-      border-color: transparent;
-    }
-    a.link.goal { border-color: rgba(251, 191, 36, 0.35); }
-    a.link.notes { border-color: rgba(96, 165, 250, 0.35); }
-    .temp-allow {
-      margin-top: 16px;
-      padding-top: 14px;
-      border-top: 1px solid rgba(255,255,255,0.08);
-    }
-    .temp-allow .host {
-      font-size: 0.8rem;
-      color: #8b8ba0;
-      margin-bottom: 10px;
-      word-break: break-all;
-    }
-    button.temp-btn {
-      display: inline-block;
-      padding: 10px 14px;
-      border-radius: 8px;
-      font-size: 0.85rem;
-      font-weight: 650;
-      cursor: pointer;
-      color: #111;
-      background: #34d399;
-      border: none;
-    }
-    button.temp-btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-    button.temp-btn.hidden { display: none; }
-    .temp-msg {
-      font-size: 0.8rem;
-      margin-top: 8px;
-      color: #a1a1b5;
-      min-height: 1.2em;
-    }
-    .temp-msg.err { color: #f87171; }
-    .temp-msg.ok { color: #34d399; }
-    .appeal {
-      margin-top: 16px;
-      padding-top: 14px;
-      border-top: 1px solid rgba(255,255,255,0.08);
-    }
-    .appeal textarea {
-      width: 100%;
-      min-height: 64px;
-      margin: 8px 0 10px;
-      padding: 10px;
-      border-radius: 8px;
-      border: 1px solid #333348;
-      background: #0e0e16;
-      color: #e8e8f0;
-      font: 0.85rem/1.4 "Segoe UI", system-ui, sans-serif;
-      resize: vertical;
-    }
-    button.appeal-btn {
-      display: inline-block;
-      padding: 10px 14px;
-      border-radius: 8px;
-      font-size: 0.85rem;
-      font-weight: 650;
-      cursor: pointer;
-      color: #111;
-      background: #93c5fd;
-      border: none;
-    }
-    button.appeal-btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-    .empty {
-      font-size: 0.8rem;
-      color: #6b6b80;
-      font-style: italic;
-    }
-    .hint {
-      margin-top: 16px;
-      font-size: 0.75rem;
-      color: #5a5a70;
-      line-height: 1.4;
-    }
-    .redirect-dialog {
-      position: fixed;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: rgba(0, 0, 0, 0.72);
-      z-index: 50;
-      padding: 20px;
-    }
-    .redirect-dialog.hidden { display: none; }
-    .redirect-dialog .panel {
-      max-width: 420px;
-      width: 100%;
-      border-radius: 14px;
-      border: 1px solid rgba(251, 191, 36, 0.35);
-      background: #12121c;
-      padding: 22px;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
-    }
-    .redirect-dialog h2 {
-      font-size: 1.05rem;
-      color: #fbbf24;
-      margin-bottom: 10px;
-    }
-    .redirect-dialog p {
-      font-size: 0.88rem;
-      color: #c7c7d8;
-      margin-bottom: 10px;
-    }
-    .redirect-dialog .host {
-      font-family: Consolas, monospace;
-      font-size: 0.82rem;
-      color: #93c5fd;
-      word-break: break-all;
-      margin-bottom: 14px;
-    }
-    .redirect-dialog button {
-      border: none;
-      border-radius: 10px;
-      padding: 10px 16px;
-      background: #fbbf24;
-      color: #111;
-      font-weight: 650;
-      cursor: pointer;
-    }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Page blocked · CALT Gate</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--mint:#73e6cd;--dim:#a5b8be;--line:#293a40}
+body{margin:0;min-height:100vh;display:flex;padding:24px 16px;background:radial-gradient(ellipse at 50% 8%,#103031,transparent 62%),#090f13;color:#edf6f6;font:15px/1.5 "Segoe UI",sans-serif;overflow-wrap:anywhere}
+main{width:min(100%,650px);margin:auto}
+header,.row,footer,.link-row,.heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.row,.heading{justify-content:space-between}
+header{margin:0 4px 16px}
+.brand{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:650;letter-spacing:.02em}
+svg{color:var(--mint);flex:none}
+#status,footer,.muted,.temp-msg{color:var(--dim);font-size:13px}
+#status::before{content:"";display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%;margin-right:7px}
+#status.live,.good{color:var(--mint)}
+article{background:#10191f;border:1px solid #2b4046;border-radius:22px;overflow:hidden;box-shadow:0 22px 60px #0003}
+section{padding:24px 30px}
+section+section{border-top:1px solid var(--line)}
+.hero{background:linear-gradient(112deg,#1a272c,#122125)}
+h1,h2,p{margin:0}
+h1{font-size:clamp(25px,5vw,36px);letter-spacing:-.035em;line-height:1.2;margin:9px 0}
+h2,.label{font-size:12px;text-transform:uppercase;letter-spacing:.12em;font-weight:650;color:var(--dim)}
+.label{display:flex;align-items:center;gap:7px;color:#ffcb83}
+.label svg{color:inherit}
+#body{color:#c5d4d7}
+#tempAllowBox{margin-top:13px}
+.temp-msg{display:inline}
+.badge{background:#183834;color:var(--mint);border-radius:20px;padding:3px 11px;font-size:13px;font-weight:600}
+.summary{margin:14px 0 3px;font-size:18px;font-weight:600}
+.track{height:7px;border-radius:6px;background:#2a393f;overflow:hidden;margin:10px 0}
+.track div{background:var(--mint);height:100%;border-radius:inherit}
+.detail{margin-top:14px;padding-top:13px;border-top:1px solid var(--line);font-size:14px}
+.link-row{margin-top:13px}
+a,button{display:inline-flex;align-items:center;justify-content:center;gap:14px;padding:10px 16px;font:600 14px "Segoe UI",sans-serif;border-radius:10px;border:1px solid #364b54;background:#1b2b33;color:#e1eff2;text-decoration:none;cursor:pointer;max-width:100%}
+a::after{content:"→";color:var(--mint)}
+a:hover,button:hover{background:#263f46;border-color:var(--mint)}
+a:focus-visible,button:focus-visible{outline:3px solid var(--mint);outline-offset:3px}
+button{margin-right:8px;font-size:13px}
+button:disabled{opacity:.65}
+.hidden,[hidden]{display:none!important}
+footer{justify-content:center;margin:15px 0 0}
+@media(max-width:480px){section{padding:20px}.link-row{gap:8px}a{flex:auto;padding:10px}.heading{gap:6px}}
+</style>
 </head>
 <body>
-  <div id="redirectDialog" class="redirect-dialog hidden" role="dialog" aria-modal="true">
-    <div class="panel">
-      <h2>CALT Gate redirected this tab</h2>
-      <p>Microsoft Edge was <strong>not</strong> closed. Only this tab changed.</p>
-      <p class="host" id="redirectHost">—</p>
-      <p id="redirectDetail" class="meta"></p>
-      <button type="button" id="redirectDismiss">OK — got it</button>
-    </div>
-  </div>
-  <div class="card">
-    <div class="eyebrow">This tab only</div>
-    <h1 id="title">Distraction site blocked</h1>
-    <p id="body">
-      This tab was redirected. Your other Edge tabs stay open. Distractions, YouTube, and Netflix stay blocked in study mode.
-    </p>
-    <p class="meta" id="status">Checking gate…</p>
-
-    <div id="statsSection">
-      <div class="section-label">Study progress</div>
-      <div class="stats" id="stats">
-        <div class="stat wide"><div class="k">Status</div><div class="v muted">Loading…</div></div>
-      </div>
-    </div>
-
-    <div class="appeal" id="appealBox" hidden>
-      <div class="section-label">Appeal to Quinn</div>
-      <p class="meta" id="appealMeta">Blocked as adult content. Quinn (local Qwen in Focus) reviews the host, reason, and your note. SoftLand stays on.</p>
-      <textarea id="appealNote" maxlength="400" placeholder="Optional: why this is a genuine / non-porn page…"></textarea>
-      <button type="button" class="appeal-btn" id="appealBtn">Request review</button>
-      <p class="temp-msg" id="appealMsg"></p>
-    </div>
-
-    <div class="section-label">Go somewhere useful</div>
-    <div class="links" id="links">
-      <span class="empty" id="linksEmpty">Loading shortcuts…</span>
-    </div>
-
-    <div class="temp-allow" id="tempAllowBox" hidden>
-      <div class="section-label">This host only</div>
-      <p class="host" id="tempHostLabel"></p>
-      <button type="button" class="temp-btn" id="tempAllowBtn">Allow this site 60 sec</button>
-      <p class="temp-msg" id="tempAllowMsg"></p>
-    </div>
-
-    <p class="hint">Links open in this tab (no mass focus). Reload the extension after updates.</p>
-  </div>
-  <script src="gate_policy.js"></script>
-  <script src="locked.js"></script>
+<main>
+<header>
+<div class="brand"><svg width="24" height="26" viewBox="0 0 24 26" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2 22 6v6q0 7-10 12Q2 19 2 12V6Z"/><path d="m7 12 3.5 3.5L17 9"/></svg>CALT Gate</div>
+<span id="status" role="status">Checking desktop…</span>
+</header>
+<article>
+<section class="hero">
+<div class="label"><svg width="15" height="16" viewBox="0 0 18 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="8" width="14" height="10" rx="2"/><path d="M5 8V5a4 4 0 0 1 8 0v3m-4 4v3"/></svg>Page blocked</div>
+<h1 id="title">This tab</h1>
+<p id="body"></p>
+<div id="tempAllowBox" hidden>
+<button type="button" id="tempAllowBtn" disabled>Allow for 60 seconds</button>
+<p class="temp-msg" role="status" id="tempAllowMsg"></p>
+</div>
+</section>
+<section aria-label="Today" id="stats">Checking today’s progress…</section>
+<section id="shortcuts">
+<h2>Continue in this tab</h2>
+<nav id="links" aria-label="Shortcuts"></nav>
+</section>
+</article>
+<footer>Manage blocking rules in CALT Focus on your PC.</footer>
+</main>
+<script src="gate_policy.js"></script>
+<script src="locked.js"></script>
 </body>
 </html>

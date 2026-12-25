@@ -2,6 +2,10 @@
 
 #include <string>
 
+struct ProductivitySoftland;
+void DayLoopReconcileFocusTarget(ProductivitySoftland& s, const std::wstring& behaviorDir,
+                                 int previousMinutes);
+
 /** Ensure productivity_day_tasks DDL. */
 void DayLoopEnsureSchema();
 

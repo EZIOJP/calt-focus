@@ -1,5 +1,7 @@
 # Focus AI brain (LLM host)
 
+> **Permanently disabled (2026-11-30).** OpenJarvis, Jarvis chat, Quinn, and local Qwen (`:8000`, `:11434`) are hard-off. `calt_focus` refuses those URLs in `llm_http_proxy.cpp` (`kOpenJarvisHardOff`). The steps below are kept for reference only. See `docs/SETTINGS.md` §7.3b.
+
 CALT Focus does **not** put SoftLand / Arm / Gate behind an LLM. Session **Suggest** and **Jarvis** free chat call any OpenAI-compatible `/v1/chat/completions` endpoint.
 
 **Default brain: OpenJarvis** (`jarvis serve` on port 8000).

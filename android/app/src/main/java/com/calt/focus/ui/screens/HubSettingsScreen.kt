@@ -157,13 +157,15 @@ fun HubSettingsScreen(
         item {
             SetupHealthCard(
                 state = state,
-                a11yOn = AppBlocker.isAccessibilityEnabled(ctx),
+                blockerReady = AppBlocker.ready(ctx),
                 onRequestUsage = onRequestUsageAccess,
                 onRequestNotif = onRequestNotifications,
-                onOpenA11y = { AppBlocker.openAccessibilitySettings(ctx) },
+                onSetupBlocker = { AppBlocker.setup(ctx) },
                 onScanQr = { scanPairQr() },
             )
         }
+        item(key = "leg-camera") { LegCameraCard(state.hubConfig.baseUrl) }
+        item(key = "scale-log") { ScaleLogCard(state.hubConfig) }
         item {
             val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
                 if (uri != null) onPushClipboardImage(uri)
@@ -833,10 +835,10 @@ private fun AppearanceCard(
 @Composable
 private fun SetupHealthCard(
     state: CaltUiState,
-    a11yOn: Boolean,
+    blockerReady: Boolean,
     onRequestUsage: () -> Unit,
     onRequestNotif: () -> Unit,
-    onOpenA11y: () -> Unit,
+    onSetupBlocker: () -> Unit,
     onScanQr: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -847,7 +849,7 @@ private fun SetupHealthCard(
         Triple("Notifications", state.hasNotificationPermission, onRequestNotif),
         Triple("Spend SMS/Notif", state.hasSmsAccess || state.hasNotificationListenerAccess, onRequestNotif),
         Triple("Gmail Verified", state.gmailEmail.isNotBlank(), {}),
-        Triple("App Blocker", a11yOn, onOpenA11y),
+        Triple("Blocker permissions", blockerReady, onSetupBlocker),
         Triple("PC Backup", state.lastDriveBackupMs > 0L, {}),
     )
     val ready = checks.count { it.second }

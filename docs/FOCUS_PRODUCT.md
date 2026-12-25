@@ -5,9 +5,9 @@
 
 ## What Focus is
 
-A **desktop productivity shell**: SoftLand site gates, Arm kill list, Plan/Calendar, Bible/Journal mornings, Gate extension SoftLand, wearables (ZeppBridge preferred), export/import, and light **body care** (sit/stand + eye focus).
+A **unified desktop productivity + learning shell**: SoftLand site gates, Arm kill list, Plan/Calendar, Bible/Journal mornings, Gate extension SoftLand, wearables (ZeppBridge preferred), body care, plus lazy-loaded **Learn Harness** (`/learn`), **Math Tutor + Math Canvas + Question Bank** (`/math-tutor`), and unified **Notes + Transcript Studio** (`/notes`).
 
-Not Study: no GRE, notes banks, math coursework, or Python SoftLand on `:8000`.
+**Enforcement lock:** SoftLand ≠ Arm, kill, track, and Plan/Confirm remain 100% C++ `calt_enforcer` + `calt_msg_host`. The optional Python Learning Service (`:8000`) serves only learning content (Math OCR/SymPy, Agent Harness, Knowledge Graph, Notes/Studio, Voice STT/TTS) and never touches SoftLand/Arm.
 
 ## Owns (locked)
 

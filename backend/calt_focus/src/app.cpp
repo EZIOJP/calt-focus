@@ -3,6 +3,9 @@
 
 #include "app.h"
 
+#include "embedded_enforcer.h"
+#include "local_bible.h"
+#include "openjarvis_ctrl.h"
 #include "paths.h"
 #include "status_badge.h"
 #include "telegram_remote.h"
@@ -18,10 +21,66 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <thread>
 #include <string>
 #include <utility>
 
 namespace {
+
+/**
+ * Cross-device sync (scripts/run/focus_sync.py): only starts when the user opted in
+ * (`sync_config.json` has "enabled": true). The daemon is single-instance and exits
+ * by itself when sync is disabled, so a duplicate spawn is a harmless no-op.
+ */
+void StartFocusSyncIfEnabled() {
+  const std::wstring root = RepoRoot();
+  const std::wstring cfg = root + L"\\data\\productivity\\behavior\\sync_config.json";
+  std::ifstream in(cfg.c_str(), std::ios::binary);
+  if (!in) return;
+  std::stringstream ss;
+  ss << in.rdbuf();
+  const std::string body = ss.str();
+  const size_t k = body.find("\"enabled\"");
+  if (k == std::string::npos) return;
+  const size_t colon = body.find(':', k);
+  if (colon == std::string::npos) return;
+  size_t v = colon + 1;
+  while (v < body.size() && (body[v] == ' ' || body[v] == '\t')) ++v;
+  if (body.compare(v, 4, "true") != 0) return;
+
+  const std::wstring script = root + L"\\scripts\\run\\focus_sync.py";
+  if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+  std::wstring cmd = L"pythonw.exe \"" + script + L"\" --daemon";
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                     root.c_str(), &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
+
+void StartGDriveSyncIfConfigured() {
+  const std::wstring root = RepoRoot();
+  const std::wstring tok = root + L"\\data\\productivity\\behavior\\gdrive_oauth_token.json";
+  const std::wstring pass = root + L"\\data\\productivity\\behavior\\gdrive_pass.dpapi";
+  const std::wstring script = root + L"\\scripts\\run\\gdrive_sync.py";
+  if (GetFileAttributesW(tok.c_str()) == INVALID_FILE_ATTRIBUTES ||
+      GetFileAttributesW(pass.c_str()) == INVALID_FILE_ATTRIBUTES ||
+      GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    return;
+  }
+  std::wstring cmd = L"pythonw.exe \"" + script + L"\" --daemon";
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                     root.c_str(), &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
 
 constexpr wchar_t kMainClass[] = L"CALTFocusMain";
 constexpr wchar_t kMsgClass[] = L"CALTFocusMsg";
@@ -125,6 +184,10 @@ int FocusApp::Run(HINSTANCE instance) {
   tray_->SetOnUpdateStack([this]() { UpdateStack(); });
   tray_->SetOnApplyUpdate([this]() { ApplyPendingUpdate(); });
   tray_->SetOnRestartEnforcer([this]() { RestartEnforcer(); });
+  tray_->SetOnStopEnforcer([this]() { StopEnforcer(); });
+  tray_->SetOnDeployEnforcer([this]() { DeployEnforcerService(); });
+  tray_->SetOnConsoleEnforcer([this]() { RunEnforcerConsole(); });
+  tray_->SetEnforcerStatusProvider([this]() { return EnforcerManagerStatusLine(); });
   tray_->SetOnQuit([this]() { Quit(); });
 
   if (tray_ && tray_->IsAdded()) {
@@ -263,6 +326,17 @@ void FocusApp::CreateMessageWindow(HINSTANCE instance) {
   msg_hwnd_ = CreateWindowExW(
       0, kMsgClass, L"CALT Focus Tray Timer", WS_POPUP,
       0, 0, 0, 0, nullptr, nullptr, instance, this);
+
+  // Harden process DACL against casual termination + start embedded enforcer
+  // inside calt_focus.exe (takes over automatically once legacy service stops).
+  HardenFocusProcessImmunity(FocusBlocksActive());
+  StartEmbeddedEnforcer();
+  StartFocusSyncIfEnabled();
+  StartGDriveSyncIfConfigured();
+
+  // Refresh today's Bible/Journal/DayLoop mirrors in-process so midnight rollover
+  // works immediately on startup.
+  std::thread([]() { LocalBibleRefreshMirrors(); }).detach();
 }
 
 LRESULT CALLBACK FocusApp::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -290,6 +364,8 @@ LRESULT FocusApp::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
   }
   if (hwnd == msg_hwnd_ && msg == WM_TIMER && wParam == kTipTimerId) {
     RefreshTrayTip();
+    // Process guard follows SoftLand/Arm: on while either is active, off otherwise.
+    HardenFocusProcessImmunity(FocusBlocksActive());
     return 0;
   }
   if (hwnd == msg_hwnd_ && msg == WM_TIMER && wParam == kPushTimerId) {
@@ -501,6 +577,11 @@ void FocusApp::OpenRoadmap() {
 }
 
 void FocusApp::OpenOpenJarvis() {
+  // Permanent hard-off (kOpenJarvisHardOff): Jarvis is not launched from Focus.
+  if (kOpenJarvisHardOff) {
+    if (tray_) tray_->ShowBalloon(L"CALT Focus", L"Jarvis is permanently disabled.");
+    return;
+  }
   // Whitelist only — never ShellExecute arbitrary paths from the WebView.
   wchar_t localApp[MAX_PATH]{};
   if (!GetEnvironmentVariableW(L"LOCALAPPDATA", localApp, MAX_PATH)) {
@@ -745,6 +826,100 @@ bool FocusApp::RunLifecycleCommand(const wchar_t* command, bool wait) {
   return true;
 }
 
+namespace {
+
+bool RunElevatedPowerShell(const std::wstring& psArgs, DWORD waitMs = 30000) {
+  SHELLEXECUTEINFOW sei{};
+  sei.cbSize = sizeof(sei);
+  sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+  sei.lpVerb = L"runas";
+  sei.lpFile = L"powershell.exe";
+  sei.lpParameters = psArgs.c_str();
+  sei.nShow = SW_HIDE;
+  if (!ShellExecuteExW(&sei)) return false;
+  if (sei.hProcess) {
+    DWORD started = GetTickCount();
+    while (WaitForSingleObject(sei.hProcess, 150) == WAIT_TIMEOUT) {
+      MSG pump{};
+      while (PeekMessageW(&pump, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&pump);
+        DispatchMessageW(&pump);
+      }
+      if (GetTickCount() - started > waitMs) break;
+    }
+    CloseHandle(sei.hProcess);
+  }
+  return true;
+}
+
+bool HasEnforcerProcessRunning(DWORD* outPid = nullptr) {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return false;
+  PROCESSENTRY32W pe{};
+  pe.dwSize = sizeof(pe);
+  bool found = false;
+  if (Process32FirstW(snap, &pe)) {
+    do {
+      if (_wcsicmp(pe.szExeFile, L"calt_enforcer.exe") == 0) {
+        found = true;
+        if (outPid) *outPid = pe.th32ProcessID;
+        break;
+      }
+    } while (Process32NextW(snap, &pe));
+  }
+  CloseHandle(snap);
+  return found;
+}
+
+bool BuiltEnforcerNewerThanInstalled(const std::wstring& repoRoot) {
+  const std::wstring built = repoRoot + L"\\backend\\calt_enforcer\\build\\calt_enforcer.exe";
+  const std::wstring inst = L"C:\\ProgramData\\CALT\\enforcer\\calt_enforcer.exe";
+  WIN32_FILE_ATTRIBUTE_DATA fb{}, fi{};
+  if (!GetFileAttributesExW(built.c_str(), GetFileExInfoStandard, &fb)) return false;
+  if (!GetFileAttributesExW(inst.c_str(), GetFileExInfoStandard, &fi)) return true;
+  return CompareFileTime(&fb.ftLastWriteTime, &fi.ftLastWriteTime) > 0;
+}
+
+}  // namespace
+
+std::wstring FocusApp::EnforcerManagerStatusLine() const {
+  if (EmbeddedEnforcerOwned()) {
+    return L"Status: EMBEDDED in CALT Focus (immune, PID " +
+           std::to_wstring(GetCurrentProcessId()) + L")";
+  }
+  DWORD svcState = 0;
+  bool svcExists = false;
+  SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+  if (scm) {
+    SC_HANDLE svc = OpenServiceW(scm, L"CALTEnforcer", SERVICE_QUERY_STATUS);
+    if (svc) {
+      svcExists = true;
+      SERVICE_STATUS st{};
+      if (QueryServiceStatus(svc, &st)) svcState = st.dwCurrentState;
+      CloseServiceHandle(svc);
+    }
+    CloseServiceHandle(scm);
+  }
+  DWORD pid = 0;
+  const bool procUp = HasEnforcerProcessRunning(&pid);
+  std::wstring s = L"Status: ";
+  if (svcExists && svcState == SERVICE_RUNNING) {
+    s += L"RUNNING (service";
+    if (procUp && pid) s += L", PID " + std::to_wstring(pid);
+    s += L")";
+  } else if (procUp) {
+    s += L"RUNNING (console, PID " + std::to_wstring(pid) + L")";
+  } else if (svcExists) {
+    s += L"STOPPED / DEAD";
+  } else {
+    s += L"NOT INSTALLED";
+  }
+  if (BuiltEnforcerNewerThanInstalled(RepoRoot())) {
+    s += L" · Update ready";
+  }
+  return s;
+}
+
 void FocusApp::EnsureEnforcer() {
   SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
   if (scm) {
@@ -756,34 +931,81 @@ void FocusApp::EnsureEnforcer() {
         CloseServiceHandle(scm);
         return;
       }
-      StartServiceW(svc, 0, nullptr);
+      BOOL ok = StartServiceW(svc, 0, nullptr);
       CloseServiceHandle(svc);
       CloseServiceHandle(scm);
-      return;
+      if (ok) return;
+      // Non-elevated user: request UAC to start the service.
+      if (RunElevatedPowerShell(
+              L"-NoProfile -ExecutionPolicy Bypass -Command \"Start-Service -Name CALTEnforcer\"",
+              15000)) {
+        return;
+      }
+    } else {
+      // Service may exist but need elevation to start, or not be installed yet.
+      SC_HANDLE qsvc = OpenServiceW(scm, L"CALTEnforcer", SERVICE_QUERY_STATUS);
+      if (qsvc) {
+        SERVICE_STATUS st{};
+        bool running = QueryServiceStatus(qsvc, &st) && st.dwCurrentState == SERVICE_RUNNING;
+        CloseServiceHandle(qsvc);
+        CloseServiceHandle(scm);
+        if (running) return;
+        if (RunElevatedPowerShell(
+                L"-NoProfile -ExecutionPolicy Bypass -Command \"Start-Service -Name CALTEnforcer\"",
+                15000)) {
+          return;
+        }
+      } else {
+        CloseServiceHandle(scm);
+      }
     }
-    CloseServiceHandle(scm);
   }
 
   const std::wstring root = RepoRoot();
   const std::wstring ps1 = root + L"\\scripts\\install\\install_enforcer_service.ps1";
-  const std::wstring args = L"-NoProfile -ExecutionPolicy Bypass -File \"" + ps1 + L"\" -Start";
-  SHELLEXECUTEINFOW sei{};
-  sei.cbSize = sizeof(sei);
-  sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
-  sei.lpVerb = L"open";
-  sei.lpFile = L"powershell.exe";
-  sei.lpParameters = args.c_str();
-  sei.nShow = SW_HIDE;
-  if (ShellExecuteExW(&sei)) {
-    if (sei.hProcess) {
-      WaitForSingleObject(sei.hProcess, 15000);
-      CloseHandle(sei.hProcess);
-    }
-    return;
-  }
+  const std::wstring args = L"-NoProfile -ExecutionPolicy Bypass -File \"" + ps1 + L"\"";
+  if (RunElevatedPowerShell(args, 30000)) return;
 
+  RunEnforcerConsole();
+}
+
+void FocusApp::StopEnforcer() {
+  if (tray_) {
+    tray_->ShowBalloon(L"CALT Focus", L"Stopping CALT Enforcer…");
+  }
+  const std::wstring cmd =
+      L"-NoProfile -ExecutionPolicy Bypass -Command \""
+      L"Stop-Service -Name CALTEnforcer -Force -ErrorAction SilentlyContinue; "
+      L"Get-Process calt_enforcer -ErrorAction SilentlyContinue | Stop-Process -Force\"";
+  RunElevatedPowerShell(cmd, 20000);
+  Sleep(500);
+  RefreshTrayTip();
+  if (tray_) {
+    tray_->ShowBalloon(L"CALT Focus", EnforcerManagerStatusLine().c_str());
+  }
+}
+
+void FocusApp::DeployEnforcerService() {
+  if (tray_) {
+    tray_->ShowBalloon(L"CALT Focus", L"Installing permanent CALT Focus + embedded enforcer (Admin)…");
+  }
+  const std::wstring ps1 = RepoRoot() + L"\\scripts\\install\\install_focus_permanent.ps1";
+  const std::wstring args = L"-NoProfile -ExecutionPolicy Bypass -File \"" + ps1 + L"\"";
+  RunElevatedPowerShell(args, 45000);
+  Sleep(1200);
+  RefreshTrayTip();
+  ReloadUi();
+  if (tray_) {
+    tray_->ShowBalloon(L"CALT Focus", EnforcerManagerStatusLine().c_str());
+  }
+}
+
+void FocusApp::RunEnforcerConsole() {
+  const std::wstring root = RepoRoot();
   const std::wstring console = root + L"\\scripts\\run\\run_native_enforcer_console.bat";
   ShellExecuteW(nullptr, L"open", console.c_str(), nullptr, root.c_str(), SW_SHOWMINNOACTIVE);
+  Sleep(1000);
+  RefreshTrayTip();
 }
 
 namespace {
@@ -858,6 +1080,18 @@ void FocusApp::RestartEnforcer() {
   DeleteFileW(lock.c_str());
 
   bool ok = StartEnforcerService();
+  if (!ok) {
+    // Non-elevated user: request UAC to restart CALTEnforcer cleanly.
+    const std::wstring cmd =
+        L"-NoProfile -ExecutionPolicy Bypass -Command \""
+        L"Stop-Service -Name CALTEnforcer -Force -ErrorAction SilentlyContinue; "
+        L"Get-Process calt_enforcer -ErrorAction SilentlyContinue | Stop-Process -Force; "
+        L"Start-Sleep -Milliseconds 400; "
+        L"Start-Service -Name CALTEnforcer\"";
+    if (RunElevatedPowerShell(cmd, 25000)) {
+      ok = HasEnforcerProcessRunning();
+    }
+  }
   if (!ok) {
     // Never bare-launch ProgramData exe — without CALT_DB it writes the wrong tree.
     // Console bat sets CALT_DB to this repo's productivity.db.
@@ -1270,6 +1504,7 @@ void FocusApp::Quit() {
     }
     return;
   }
+  StopEmbeddedEnforcer();
   if (tray_) {
     tray_->Destroy();
   }
@@ -1301,61 +1536,6 @@ void FocusApp::RefreshTrayTip() {
       else if (b.last_kill_reason == L"session") why = L"outside this work session.";
       std::wstring body = L"Closed: " + b.last_kill_exe + L" — " + why;
       tray_->ShowBalloon(L"CALT blocked an app", body.c_str());
-    }
-  }
-
-  // Amazfit CALT Sync → hub writes wearables_ping.json; surface on Focus tray.
-  {
-    const std::wstring ping_path = DataBehaviorDir() + L"\\wearables_ping.json";
-    HANDLE h = CreateFileW(ping_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-      char buf[2048]{};
-      DWORD n = 0;
-      const BOOL readOk = ReadFile(h, buf, sizeof(buf) - 1, &n, nullptr);
-      CloseHandle(h);
-      if (readOk && n > 0) {
-        buf[n] = 0;
-        std::string id;
-        const char* id_key = strstr(buf, "\"id\"");
-        if (id_key) {
-          const char* colon = strchr(id_key, ':');
-          if (colon) {
-            const char* q1 = strchr(colon, '"');
-            if (q1) {
-              const char* q2 = strchr(q1 + 1, '"');
-              if (q2 && q2 > q1 + 1) {
-                id.assign(q1 + 1, q2);
-              }
-            }
-          }
-        }
-        std::string message = "Watch ping";
-        const char* msg_key = strstr(buf, "\"message\"");
-        if (msg_key) {
-          const char* colon = strchr(msg_key, ':');
-          if (colon) {
-            const char* q1 = strchr(colon, '"');
-            if (q1) {
-              const char* q2 = strchr(q1 + 1, '"');
-              if (q2 && q2 > q1 + 1) {
-                message.assign(q1 + 1, static_cast<size_t>(q2 - (q1 + 1)));
-                if (message.size() > 120) message.resize(120);
-              }
-            }
-          }
-        }
-        if (!id.empty()) {
-          if (!wearables_ping_primed_) {
-            last_wearables_ping_id_ = id;
-            wearables_ping_primed_ = true;
-          } else if (id != last_wearables_ping_id_) {
-            last_wearables_ping_id_ = id;
-            std::wstring wmsg(message.begin(), message.end());
-            tray_->ShowBalloon(L"CALT Sync", wmsg.c_str());
-          }
-        }
-      }
     }
   }
 }

@@ -8,6 +8,7 @@ add_executable(calt_msg_host
   src/main.cpp
   src/softland_decide.cpp
   src/track_tab.cpp
+  src/shadow_io.cpp
   ../calt_enforcer/third_party/sqlite/sqlite3.c
 )
 target_include_directories(calt_msg_host PRIVATE

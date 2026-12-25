@@ -637,10 +637,12 @@ void TickDayRollup(const std::wstring& dbPath, const std::wstring& behaviorDir) 
     std::string pol = ReadFileUtf8(Join(behaviorDir, L"softland_policy.json"));
     if (pol.empty()) pol = ReadFileUtf8(Join(behaviorDir, L"..\\softland_policy.json"));
     int fromPol = 0;
-    if (!pol.empty() && JsonGetIntNear(pol, "daily_focus_minutes", &fromPol) && fromPol > 0)
-      focusGoal = fromPol;
+    if (!pol.empty()) {
+      if (!JsonGetIntNear(pol, "daily_focus_minutes", &fromPol)) focusGoal = 0;
+      else if (fromPol >= 0) focusGoal = fromPol;
+    }
   }
-  bool goalMet = prodMin >= focusGoal;
+  bool goalMet = focusGoal > 0 && prodMin >= focusGoal;
   std::ostringstream js;
   js << "{\n"
      << "  \"schema_version\": 1,\n"

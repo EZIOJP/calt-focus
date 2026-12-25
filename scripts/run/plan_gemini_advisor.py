@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,6 +30,8 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+
+import plan_limits
 
 REPO = HERE.parents[1]
 BEHAVIOR = Path(os.environ.get("CALT_SYNC_BEHAVIOR") or REPO / "data" / "productivity" / "behavior")
@@ -63,6 +66,15 @@ DAY_BLOCK_CATEGORIES = TASK_CATEGORIES | {"focus", "deep_work", "custom"}
 MAX_DAY_BLOCKS = 80
 # Categories that consume the productive day_cap when packing.
 PRODUCTIVE_CATEGORIES = {"study", "review", "reading", "lecture"}
+ZERO_STUDY_INSTRUCTION = (
+    "Study budget is exactly zero. Leave study_slots and task_queue empty. "
+    "Schedule sleep, meals, and other non-study routines without study blocks.\n"
+)
+
+
+def _without_study_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    study_categories = PRODUCTIVE_CATEGORIES | {"focus", "deep_work"}
+    return [b for b in blocks if str(b.get("category") or "").lower() not in study_categories]
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 _CUSTOM_TYPE_RE = re.compile(r"[^a-z0-9]+")
 # "Business Case Question 12" / "Q12" / "problem #7" — label, not duration.
@@ -83,7 +95,7 @@ Compare STATED GOALS with MEASURED export_context. Be honest. Do not flatter.
 
 Take real leeway. Redesign the day. CURRENT_DAY_BLOCKS / routines are a starting sketch,
 not a cage. Move breakfast, shorten lunch, shift spiritual, cut weak blocks, invent new
-custom blocks (errands, calls, gym, deep-work labels), and lay MORE study blocks in a
+custom blocks (errands, calls, gym, deep-work labels), and arrange the requested study minutes in a
 sensible order so the calendar becomes a finished day the human can Apply.
 
 Rules:
@@ -97,6 +109,7 @@ Rules:
 - Prefer many concrete study blocks from goals (25–90m each) with 10–20m breaks between,
   not one vague "Study" blob and empty hours. Labels like Q12–20 are problem IDs, not minutes
   (~25–50 min each unless the user gave a time).
+- Never overlap blocks or exceed the daily study budget.
 - Dense chronological day — no multi-hour voids. Soft personal/wind-down only when topics
   are honestly exhausted for that day.
 - task_queue mirrors the study story; every queue item should appear as day_blocks study slices.
@@ -209,7 +222,7 @@ def _window() -> dict[str, Any]:
     return {
         "wake": loop.get("wake_hm") or "06:30",
         "bed": loop.get("bedtime_hm") or "23:00",
-        "daily_focus_goal_min": rollup.get("daily_focus_minutes") or loop.get("threshold_minutes"),
+        "daily_focus_goal_min": round(saved_study_hours() * 60),
         "pre_study_game_cap_min": loop.get("pre_study_game_cap_min"),
     }
 
@@ -463,7 +476,7 @@ def _build_user_prompt(
         f"HORIZON_DAYS: {horizon_days}\n"
         f"STUDY_CAPACITY_HINT_MINUTES: {capacity} across {len(study_blocks)} study windows\n\n"
         f"STATED GOALS / TOPICS:\n{goals}\n\n"
-        f"PACING HINTS:\n{j(ov) if ov else 'none'}\n"
+        f"DAILY SETTINGS:\n{j(ov) if ov else 'none'}\n"
         f"CURRENT WAKE/BED + TARGETS:\n{j(ctx['window'])}\n\n"
         f"PACE / MEASURED:\n{j(ctx['measured'])}\n\n"
         f"EXPORT_CONTEXT (day metrics + health + phone; aggregates only):\n{j(ctx['export_context'])}\n\n"
@@ -473,7 +486,9 @@ def _build_user_prompt(
         f"EXISTING ROUTINES (editable — move/resize/drop/replace with better custom blocks):\n"
         f"{j(ctx['existing_routines']) if ctx['existing_routines'] else 'none'}\n\n"
         f"PREVIOUS PROPOSALS:\n{j(ctx['previous_proposals']) if ctx['previous_proposals'] else 'none'}\n\n"
-        "Take leeway: more ordered study blocks from goals, edited routines, custom types as needed.\n"
+        + plan_limits.instruction(overrides.get("study_hours_per_day"))
+        + (ZERO_STUDY_INSTRUCTION if overrides.get("study_hours_per_day") == 0 else
+           "Keep the daily study total exact even if the listed tasks need longer.\n")
     )
 
 
@@ -500,14 +515,19 @@ def _ask_gemini(
     import nutrition_vision as nv
 
     last_err = "no model answered"
-    for model in [os.environ.get("NUTRITION_VISION_MODEL"), *MODEL_CANDIDATES]:
+    deadline = time.monotonic() + min(55, timeout)
+    for model in dict.fromkeys([os.environ.get("NUTRITION_VISION_MODEL"), *MODEL_CANDIDATES]):
         if not model:
             continue
+        remaining = deadline - time.monotonic()
+        if remaining < 2:
+            break
         text = nv._gemini_generate_parts(
             [{"text": user_prompt}],
             system_prompt=system_prompt or SYSTEM_PROMPT,
             model=model,
-            timeout=timeout,
+            timeout=min(28, remaining),
+            json_mode=True,
             max_tokens=max_tokens,
         )
         if text:
@@ -533,53 +553,18 @@ def _proposal_from_result(
     chat: list[dict[str, str]] | None = None,
     proposal_id: str | None = None,
     day_blocks: list[dict[str, Any]] | None = None,
+    study_hours: float | None = None,
+    wake_hm: str | None = None,
+    bedtime_hm: str | None = None,
 ) -> dict[str, Any]:
-    proposed_blocks = [
-        {
-            "date": a["date"],
-            "start": a["start"],
-            "end": a["end"],
-            "title": a["block_title"],
-            "category": a.get("category") or "study",
-            "task_id": a["task_id"],
-            "parent_block_id": a.get("parent_block_id"),
-            **({"custom_type": a["custom_type"]} if a.get("custom_type") else {}),
-        }
-        for a in assignments
-    ]
-    day_out = [
-        {
-            k: b[k]
-            for k in (
-                "id", "date", "end_date", "start", "end", "title",
-                "category", "custom_type", "overnight", "minutes",
-            )
-            if k in b and b[k] is not None
-        }
-        for b in (day_blocks or [])
-    ]
-    # Prefer full-day JSON for calendar paint when present.
-    if day_out:
-        proposed_blocks = [
-            {
-                "date": b["date"],
-                **({"end_date": b["end_date"]} if b.get("end_date") else {}),
-                "start": b["start"],
-                "end": b["end"],
-                "title": b["title"],
-                "category": b.get("category") or "personal",
-                **({"custom_type": b["custom_type"]} if b.get("custom_type") else {}),
-                **({"overnight": True} if b.get("overnight") else {}),
-            }
-            for b in day_out
-        ]
     proposal = {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "model": model,
         "horizon_days": horizon,
+        "study_hours_per_day": study_hours,
         "measured": measured,
         "applied": False,
-        "note": (
+        "note": result.get("local_note") if model == "CALT local" else (
             "Gemini redesigns the full day (routines, custom blocks, ordered study). "
             "Clarify can reshape anything. SoftLand follows categories/times after Apply."
         ),
@@ -587,7 +572,9 @@ def _proposal_from_result(
         "confidence": result.get("confidence"),
         "reality_check": result.get("reality_check"),
         "study_blocks_in_range": len(blocks),
-        "day_blocks": day_out,
+        "day_blocks": day_blocks or [],
+        "wake_hm": wake_hm,
+        "bedtime_hm": bedtime_hm,
         "task_queue": [
             {
                 k: t[k]
@@ -598,7 +585,7 @@ def _proposal_from_result(
         ],
         "assignments": assignments,
         "assign_summary": summary,
-        "proposed_blocks": proposed_blocks,
+
         "block_suggestions": result.get("block_suggestions")
         if isinstance(result.get("block_suggestions"), list)
         else [],
@@ -609,6 +596,10 @@ def _proposal_from_result(
         "chat": chat or [],
         "proposal_id": proposal_id or str(uuid.uuid4())[:8],
     }
+    now = datetime.now()
+    proposal = plan_limits.reconcile(proposal, earliest=((now.hour * 60 + now.minute + 4) // 5) * 5)
+    assignments = proposal["assignments"]
+    summary = proposal["assign_summary"]
     _atomic_write(PROPOSAL_PATH, json.dumps(proposal, indent=2, ensure_ascii=False))
     _atomic_write(
         ASSIGNMENTS_PATH,
@@ -687,7 +678,7 @@ def validate_skeleton(raw: Any, window: dict[str, Any], overrides: dict[str, Any
     study_budget = int(round(float(study_hours) * 60)) if study_hours is not None else None
     slots: list[dict[str, Any]] = []
     used = 0
-    for sl in slots_in if isinstance(slots_in, list) else []:
+    for sl in slots_in if study_budget != 0 and isinstance(slots_in, list) else []:
         if not isinstance(sl, dict):
             continue
         s, e = _hm_to_min(sl.get("start")), _hm_to_min(sl.get("end"))
@@ -698,9 +689,9 @@ def validate_skeleton(raw: Any, window: dict[str, Any], overrides: dict[str, Any
         if any(s < te and e > ts for ts, te in occupied):
             continue
         dur = e - s
-        if study_budget is not None and used + dur > study_budget + 15:
-            e = s + max(25, study_budget - used)
-            if e - s < 25:
+        if study_budget is not None and used + dur > study_budget:
+            e = s + study_budget - used
+            if e - s < 5:
                 continue
             dur = e - s
         occupied.append((s, e))
@@ -715,7 +706,7 @@ def validate_skeleton(raw: Any, window: dict[str, Any], overrides: dict[str, Any
             break
 
     # Fallback: one midday study slot if Gemini forgot.
-    if not slots:
+    if not slots and study_budget != 0:
         s = max(wake + 60, 9 * 60)
         e = min(bed - 60, s + (study_budget or 120))
         if e - s >= 25:
@@ -913,7 +904,7 @@ def normalize_day_blocks(
             continue
         raw_cat = str(b.get("category") or "personal").strip().lower()
         title_raw = str(b.get("title") or "")
-        is_sleep = raw_cat == "sleep" or "sleep" in title_raw.lower()
+        is_sleep = raw_cat == "sleep" or title_raw.strip().lower() == "sleep"
 
         # Explicit end_date crossing midnight is the source of truth.
         if end_date_s and end_date_s > date_s:
@@ -1049,237 +1040,16 @@ def _merge_day_blocks_with_assignments(
     return kept[:MAX_DAY_BLOCKS]
 
 
-def solidify_day_blocks(
-    day_blocks: list[dict[str, Any]],
-    task_queue: list[dict[str, Any]],
-    overrides: dict[str, Any],
-    *,
-    gap_min: int = 30,
-) -> list[dict[str, Any]]:
-    """Fill wake→bed holes ≥ gap_min with ordered study/break blocks from the queue.
-
-    Gemini often returns islands (breakfast, lunch, a few study slices) and leaves
-    multi-hour voids. This pass solidifies each date into a continuous day.
-    """
-    window = _window()
-    wake = _hm_to_min(overrides.get("wake_hm")) or _hm_to_min(window.get("wake")) or 6 * 60 + 30
-    bed = _hm_to_min(overrides.get("bedtime_hm")) or _hm_to_min(window.get("bed")) or 23 * 60
-    if bed <= wake:
-        bed = min(24 * 60 - 1, wake + 16 * 60)
-
-    # Remaining topic minutes to place into gaps (priority order).
-    queue: list[dict[str, Any]] = []
-    for t in task_queue:
-        if not isinstance(t, dict):
-            continue
-        cat = str(t.get("category") or "study").lower()
-        if cat not in PRODUCTIVE_CATEGORIES and cat not in ("study", "focus", ""):
-            continue
-        try:
-            mins = int(t.get("estimated_minutes") or t.get("remaining_minutes") or 0)
-        except (TypeError, ValueError):
-            mins = 0
-        if mins < 15:
-            continue
-        queue.append({
-            "task_id": str(t.get("task_id") or f"t{len(queue)+1}"),
-            "title": str(t.get("title") or "Study")[:80],
-            "remaining": mins,
-            "category": "study" if cat in ("", "focus", "deep_work") else cat,
-        })
-    # If the model under-specified study, invent focus chunks from study_hours so
-    # solidify still lays real study instead of only personal buffers.
-    try:
-        study_h = float(overrides.get("study_hours_per_day") or 0)
-    except (TypeError, ValueError):
-        study_h = 0.0
-    study_budget = max(0, min(8 * 60, int(round(study_h * 60)))) if study_h else 0
-    queued_study = sum(t["remaining"] for t in queue)
-    if study_budget and queued_study < study_budget * 0.6:
-        need = study_budget - queued_study
-        n = max(1, (need + 44) // 45)
-        chunk = max(25, min(90, need // n))
-        for i in range(n):
-            if need < 25:
-                break
-            take = min(chunk, need)
-            queue.append({
-                "task_id": f"focus{i + 1}",
-                "title": f"Deep focus {i + 1}",
-                "remaining": take,
-                "category": "study",
-            })
-            need -= take
-
-    by_date: dict[str, list[dict[str, Any]]] = {}
-    sleep_blocks: list[dict[str, Any]] = []
-    for b in day_blocks:
-        cat = str(b.get("category") or "").lower()
-        if cat == "sleep" or b.get("overnight"):
-            sleep_blocks.append(dict(b))
-            continue
-        date_s = str(b.get("date") or "")[:10]
-        if not date_s:
-            continue
-        by_date.setdefault(date_s, []).append(dict(b))
-
-    # Ensure every date that has daytime blocks (or today..) gets sleep.
-    dates = sorted(by_date.keys())
-    if not dates:
-        today = datetime.now().astimezone().date().isoformat()
-        dates = [today]
-        by_date[today] = []
-
-    filled: list[dict[str, Any]] = []
-    q_i = 0
-    fill_i = 0
-    for date_s in dates:
-        day_list = by_date.get(date_s) or []
-        # Clip awake-span segments; drop anything outside wake..bed for gap math.
-        segs: list[tuple[int, int, dict[str, Any]]] = []
-        for b in day_list:
-            s = _hm_to_min(b.get("start"))
-            e = _hm_to_min(b.get("end"))
-            if s is None or e is None or e <= s:
-                continue
-            s2, e2 = max(s, wake), min(e, bed)
-            if e2 - s2 >= 5:
-                segs.append((s2, e2, b))
-        segs.sort(key=lambda x: (x[0], x[1]))
-
-        # Merge overlaps for gap detection (keep originals for output).
-        occupied: list[tuple[int, int]] = []
-        for s, e, _ in segs:
-            if occupied and s <= occupied[-1][1]:
-                occupied[-1] = (occupied[-1][0], max(occupied[-1][1], e))
-            else:
-                occupied.append((s, e))
-
-        cursor = wake
-        out_day: list[dict[str, Any]] = [b for _, _, b in segs]
-        gaps: list[tuple[int, int]] = []
-        for s, e in occupied:
-            if s - cursor >= gap_min:
-                gaps.append((cursor, s))
-            cursor = max(cursor, e)
-        if bed - cursor >= gap_min:
-            gaps.append((cursor, bed))
-
-        for gs, ge in gaps:
-            gap_left = ge - gs
-            pos = gs
-            # Prefer study from queue; insert a short break after every ~70m of study.
-            studied_streak = 0
-            while gap_left >= gap_min and pos < ge:
-                # Break if we just placed a long study and gap still has room
-                if studied_streak >= 70 and gap_left >= 15 + gap_min:
-                    br_end = pos + 15
-                    out_day.append({
-                        "id": f"brk{fill_i}",
-                        "date": date_s,
-                        "start": _min_to_hm(pos),
-                        "end": _min_to_hm(br_end),
-                        "title": "Break",
-                        "category": "break",
-                        "overnight": False,
-                        "minutes": 15,
-                    })
-                    fill_i += 1
-                    pos = br_end
-                    gap_left = ge - pos
-                    studied_streak = 0
-                    continue
-
-                topic = None
-                while q_i < len(queue):
-                    if queue[q_i]["remaining"] >= 15:
-                        topic = queue[q_i]
-                        break
-                    q_i += 1
-                if topic is None:
-                    # No more topics — one personal block for the rest of this gap
-                    # (avoid a string of 45m "Open buffer" chips into the evening).
-                    chunk = gap_left
-                    if chunk < gap_min:
-                        break
-                    title = "Evening wind-down" if pos >= 17 * 60 else "Open buffer"
-                    end = pos + chunk
-                    out_day.append({
-                        "id": f"buf{fill_i}",
-                        "date": date_s,
-                        "start": _min_to_hm(pos),
-                        "end": _min_to_hm(end),
-                        "title": title,
-                        "category": "personal",
-                        "overnight": False,
-                        "minutes": chunk,
-                    })
-                    fill_i += 1
-                    pos = end
-                    gap_left = 0
-                    continue
-
-                chunk = min(90, topic["remaining"], gap_left)
-                if chunk < 15:
-                    break
-                end = pos + chunk
-                title = topic["title"]
-                out_day.append({
-                    "id": f"{topic['task_id']}-g{fill_i}",
-                    "date": date_s,
-                    "start": _min_to_hm(pos),
-                    "end": _min_to_hm(end),
-                    "title": f"Study · {title}" if not title.lower().startswith("study") else title,
-                    "category": topic["category"],
-                    "overnight": False,
-                    "minutes": chunk,
-                })
-                topic["remaining"] -= chunk
-                fill_i += 1
-                studied_streak += chunk
-                pos = end
-                gap_left = ge - pos
-
-        out_day.sort(key=lambda b: (_hm_to_min(b.get("start")) or 0, _hm_to_min(b.get("end")) or 0))
-        filled.extend(out_day)
-
-        # Sleep for this evening if missing
-        has_sleep = any(
-            str(s.get("date") or "")[:10] == date_s and str(s.get("category") or "").lower() == "sleep"
-            for s in sleep_blocks
-        )
-        if not has_sleep:
-            sleep_blocks.append({
-                "id": f"sleep-{date_s}",
-                "date": date_s,
-                "end_date": _ymd_plus(date_s, 1),
-                "start": _min_to_hm(bed),
-                "end": _min_to_hm(wake),
-                "title": f"Sleep · {_min_to_hm(bed)}—{_min_to_hm(wake)}",
-                "category": "sleep",
-                "overnight": True,
-                "minutes": wake + 24 * 60 - bed,
-            })
-
-    filled.extend(sleep_blocks)
-    filled.sort(key=lambda x: (x.get("date") or "", x.get("start") or "", str(x.get("id") or "")))
-    return normalize_day_blocks(
-        filled,
-        wake_hm=overrides.get("wake_hm"),
-        bedtime_hm=overrides.get("bedtime_hm"),
-    )[:MAX_DAY_BLOCKS]
-
-
 def _pacing_slot_windows(wake: int, bed: int, study_budget: int) -> list[tuple[int, int]]:
     """Same shape as FE pacingStudySlots: 1–2 study windows inside wake..bed."""
     day_len = bed - wake
-    if day_len < 90 or study_budget < 40:
+    if day_len < 90 or study_budget < 5:
         return []
     if study_budget <= 90:
         mid = wake + day_len * 35 // 100
         s = max(wake + 45, mid - study_budget // 2)
         e = min(bed - 30, s + study_budget)
-        return [(s, e)] if e - s >= 40 else []
+        return [(s, e)] if e - s >= 5 else []
     morning = min(90, study_budget * 45 // 100)
     afternoon = study_budget - morning
     m_start = wake + 90
@@ -1296,16 +1066,17 @@ def _pacing_slot_windows(wake: int, bed: int, study_budget: int) -> list[tuple[i
 
 def _synthetic_pacing_blocks(horizon_days: int, overrides: dict[str, Any]) -> list[dict[str, Any]]:
     """Build study capacity from wake/bed + study_hours when calendar is empty."""
+    if overrides.get("study_hours_per_day") == 0:
+        return []
     window = _window()
     wake = _hm_to_min(overrides.get("wake_hm")) or _hm_to_min(window.get("wake")) or 6 * 60 + 30
     bed = _hm_to_min(overrides.get("bedtime_hm")) or _hm_to_min(window.get("bed")) or 23 * 60
     if bed <= wake:
         bed = min(24 * 60 - 1, wake + 16 * 60)
-    try:
-        hours = float(overrides.get("study_hours_per_day") or 3)
-    except (TypeError, ValueError):
-        hours = 3.0
-    budget = max(45, min(8 * 60, int(round(hours * 60))))
+    hours = overrides.get("study_hours_per_day")
+    if hours is None:
+        hours = saved_study_hours()
+    budget = plan_limits.budget_minutes(hours)
     slots = _pacing_slot_windows(wake, bed, budget)
     if not slots:
         return []
@@ -1482,9 +1253,47 @@ def assign_tasks_to_horizon(
     return assign_tasks_to_blocks(task_queue, normalize_study_blocks(synthetic), measured)
 
 
+def saved_study_hours():
+    """Use the enforcer's policy mirror for legacy drafts and missing requests."""
+    policy = _read_json(BEHAVIOR / "softland_policy.json") or {}
+    minutes = (policy.get("goals") or {}).get("daily_focus_minutes")
+    if not isinstance(minutes, (float, int)) or minutes < 0:
+        return 0
+    return min(8, minutes / 60)
+
+
 def latest_proposal() -> dict[str, Any] | None:
     p = _read_json(PROPOSAL_PATH)
     return p if isinstance(p, dict) else None
+
+
+def preview_proposal(p):
+    """Keep preview and Apply scoped to this proposal. Never rewrite the saved source."""
+    if not p:
+        return None
+    today = datetime.now().astimezone().date().isoformat()
+    if str(p.get("generated_at", ""))[:10] != today:
+        return None
+    end = _ymd_plus(today, max(1, int(p.get("horizon_days") or 1)))
+    def in_range(b):
+        return today <= b.get("date", "") < end
+    rows = [b for b in p.get("day_blocks", []) if in_range(b)]
+    # Legacy drafts interpreted "Get ready to sleep" as an extra overnight sleep.
+    # Prefer the latest bedtime when several nights have the same start date.
+    nights = {}
+    for row in sorted(rows, key=lambda b: b["start"]):
+        if row.get("category") == "sleep":
+            nights[row["date"]] = row
+    rows = [b for b in rows if b.get("category") != "sleep" or nights[b["date"]] is b]
+    assignments = [a for a in p.get("assignments", []) if in_range(a)]
+    if not any(b["date"] == today for b in rows or assignments):
+        return None
+    preview = {**p, "day_blocks": rows, "assignments": assignments}
+    if preview.get("study_hours_per_day") is None:
+        preview["study_hours_per_day"] = saved_study_hours()
+    if rows and p.get("horizon_days"):
+        return plan_limits.reconcile(preview, fill=False)
+    return preview
 
 
 def _append_history(proposal: dict[str, Any]) -> None:
@@ -1522,6 +1331,53 @@ def mark_assignments_applied(
     return existing
 
 
+def local_schedule(goals, horizon, overrides, current_day, now):
+    """Fit ordered goal lines around routines, with no API call or calendar writes."""
+    wake = _hm_to_min(overrides.get("wake_hm"))
+    bed = _hm_to_min(overrides.get("bedtime_hm"))
+    wake = 390 if wake is None else wake
+    bed = 1380 if bed is None else bed
+    if wake >= bed:
+        raise ValueError("Choose a bedtime later than your wake time.")
+    hours = overrides.get("study_hours_per_day")
+    budget = max(0, min(480, round(60 * (3 if hours is None else hours))))
+    titles = [line.strip().lstrip("-•* ").strip()[:100] for line in goals.splitlines() if line.strip()]
+    queue, rows, windows = [], [], []
+    today = now.date().isoformat()
+    for offset in range(horizon):
+        day = _ymd_plus(today, offset)
+        fixed = [b for b in current_day if b["date"] == day and b["category"] != "sleep"
+                 and b["category"] not in PRODUCTIVE_CATEGORIES | {"focus", "deep_work"}]
+        rows.extend(fixed)
+        rows.append(dict(date=day, start=_min_to_hm(bed), end=_min_to_hm(wake),
+                         end_date=_ymd_plus(day, 1), category="sleep", title="Sleep"))
+        cursor = wake if offset else max(wake, (now.hour * 60 + now.minute + 4) // 5 * 5)
+        left = budget
+        spans = [(_hm_to_min(b["start"]), bed if b.get("overnight") else _hm_to_min(b["end"])) for b in fixed]
+        for start, end in sorted(spans + [(bed, bed)]):
+            while left >= 10 and min(start, bed) - cursor >= 10:
+                minutes = min(60, min(start, bed) - cursor, left)
+                title = titles[len(queue) % len(titles)] if titles else "Study"
+                task_id = f"local-{len(queue) + 1}"
+                queue.append(dict(task_id=task_id, title=title, estimated_minutes=minutes,
+                                  priority=len(queue) + 1, category="study"))
+                windows.append(dict(id=None, date=day, start=_min_to_hm(cursor),
+                                    end=_min_to_hm(cursor + minutes), category="study", title=title))
+                left -= minutes
+                cursor += minutes + 10
+            cursor = max(cursor, end)
+    assignments = [
+        dict(w, task_id=t["task_id"], block_title=t["title"], minutes=t["estimated_minutes"],
+             slot_index=i, parent_block_id=None, parent_slot_start=w["start"], parent_slot_end=w["end"])
+        for i, (w, t) in enumerate(zip(windows, queue))
+    ]
+    summary = dict(topics=len(set(t["title"] for t in queue)), slices=len(queue),
+                   days_with_work=len({w["date"] for w in windows}), spilled_topics=0,
+                   day_cap_minutes=budget, study_blocks_used=len(queue), by_category={"study": len(queue)})
+    return queue, windows, assignments, summary, normalize_day_blocks(
+        rows + windows, max_n=len(rows) + len(windows))
+
+
 def run(
     goals: str | None = None,
     days: int = 14,
@@ -1532,7 +1388,10 @@ def run(
     study_hours_per_day: float | None = None,
     study_blocks: list[dict[str, Any]] | None = None,
     day_blocks: list[dict[str, Any]] | None = None,
+    local_only: bool = False,
 ) -> dict[str, Any]:
+    if study_hours_per_day is None:
+        study_hours_per_day = saved_study_hours()
     horizon = max(1, min(MAX_HORIZON_DAYS, int(days or 14)))
     overrides = {
         "wake_hm": wake_hm,
@@ -1547,25 +1406,30 @@ def run(
     else:
         goals_text = _read_goals(GOALS_PATH)
 
-    _nb = lambda raw: normalize_day_blocks(
-        raw, wake_hm=wake_hm, bedtime_hm=bedtime_hm,
-    )
-    current_day = _nb(day_blocks) if day_blocks is not None else load_day_blocks_from_mirror(horizon)
+    no_study = study_hours_per_day == 0
 
-    if study_blocks is not None:
+    def _nb(raw: Any) -> list[dict[str, Any]]:
+        normalized = normalize_day_blocks(raw, wake_hm=wake_hm, bedtime_hm=bedtime_hm)
+        return _without_study_blocks(normalized) if no_study else normalized
+
+    current_day = _nb(day_blocks) if day_blocks is not None else _nb(load_day_blocks_from_mirror(horizon))
+
+    if no_study:
+        blocks = []
+    elif study_blocks is not None:
         blocks = normalize_study_blocks(study_blocks)
     else:
         blocks = study_blocks_from_day_blocks(current_day) or load_study_blocks_from_mirror(horizon)
     if not blocks:
         # Pacing fallback: invent study windows from wake/bed + study_hours (same idea as FE preview).
         blocks = _synthetic_pacing_blocks(horizon, overrides)
-    if not blocks and not current_day:
+    if not no_study and not blocks and not current_day:
         raise ValueError(
             "Need study capacity: set wake/bed + study hours, or stamp study slots in Manual → Range."
         )
 
-    ctx = gather_context(horizon)
-    prompt = _build_user_prompt(goals_text, ctx, horizon, overrides, blocks, current_day)
+    ctx = gather_context(horizon) if not local_only or dry_run else {"measured": {}}
+    prompt = _build_user_prompt(goals_text, ctx, horizon, overrides, blocks, current_day) if not local_only or dry_run else ""
     if dry_run:
         return {
             "dry_run": True,
@@ -1575,9 +1439,23 @@ def run(
             "day_blocks": len(current_day),
         }
 
-    model, result = _ask_gemini(prompt, max_tokens=3600, timeout=60.0)
-    task_queue = validate_task_queue(result.get("task_queue"), ctx["measured"])
-    if not task_queue:
+    now = datetime.now().astimezone()
+    today = now.date().isoformat()
+    def local(reason):
+        queue, windows, slices, summary, schedule = local_schedule(goals_text, horizon, overrides, current_day, now)
+        return _proposal_from_result(model="CALT local", result={"local_note": reason}, study_hours=study_hours_per_day,
+            task_queue=queue, assignments=slices, summary=summary, horizon=horizon,
+            wake_hm=wake_hm, bedtime_hm=bedtime_hm, blocks=windows, measured=ctx["measured"], day_blocks=schedule)
+    if local_only:
+        return local("Local draft from your goals, hours and routines. Review before applying.")
+    try:
+        model, result = _ask_gemini(prompt, max_tokens=8192, timeout=55.0)
+    except RuntimeError:
+        return local("Gemini did not return a usable plan. Review this local draft or retry Gemini.")
+    if not result.get("task_queue") and not result.get("day_blocks"):
+        return local("Gemini returned an empty plan. Review this local draft.")
+    task_queue = [] if no_study else validate_task_queue(result.get("task_queue"), ctx["measured"])
+    if not no_study and not task_queue:
         # Derive crude queue from goals lines if model forgot.
         for i, ln in enumerate(goals_text.splitlines()):
             t = ln.strip().lstrip("-•* ").strip()
@@ -1601,12 +1479,14 @@ def run(
     })
 
     day_out = _nb(result.get("day_blocks"))
+    day_out = [b for b in day_out if today <= b["date"] < _ymd_plus(today, horizon)]
+    if result.get("day_blocks") and not any(b["date"] == today for b in day_out):
+        return local("Gemini missed today's date. Review this local draft.")
     if not day_out and current_day:
         day_out = _merge_day_blocks_with_assignments(current_day, assignments)
     elif not day_out and assignments:
         day_out = _merge_day_blocks_with_assignments([], assignments)
-    # Always solidify: fill ≥30m wake→bed gaps with queue topics / buffers.
-    day_out = solidify_day_blocks(day_out or current_day, task_queue, overrides)
+    day_out = day_out or current_day
 
     seed_chat: list[dict[str, str]] = []
     qs = result.get("questions") if isinstance(result.get("questions"), list) else []
@@ -1625,6 +1505,7 @@ def run(
         blocks=blocks,
         measured=ctx["measured"],
         chat=seed_chat,
+        study_hours=study_hours_per_day, wake_hm=wake_hm, bedtime_hm=bedtime_hm,
         day_blocks=day_out,
     )
 
@@ -1648,27 +1529,38 @@ def chat(
     if not isinstance(prop, dict) or not (prop.get("task_queue") or prop.get("day_blocks")):
         raise ValueError("Generate a plan first, then chat to refine blocks.")
 
+    if study_hours_per_day is None:
+        study_hours_per_day = prop.get("study_hours_per_day")
+    if study_hours_per_day is None:
+        study_hours_per_day = saved_study_hours()
+    wake_hm = wake_hm or prop.get("wake_hm")
+    bedtime_hm = bedtime_hm or prop.get("bedtime_hm")
     horizon = max(1, min(MAX_HORIZON_DAYS, int(days or prop.get("horizon_days") or 14)))
     overrides = {
         "wake_hm": wake_hm,
         "bedtime_hm": bedtime_hm,
         "study_hours_per_day": study_hours_per_day,
     }
-    _nb = lambda raw: normalize_day_blocks(
-        raw, wake_hm=wake_hm, bedtime_hm=bedtime_hm,
-    )
+    no_study = study_hours_per_day == 0
+
+    def _nb(raw: Any) -> list[dict[str, Any]]:
+        normalized = normalize_day_blocks(raw, wake_hm=wake_hm, bedtime_hm=bedtime_hm)
+        return _without_study_blocks(normalized) if no_study else normalized
+
     current_day = (
         _nb(day_blocks)
         if day_blocks is not None
-        else _nb(prop.get("day_blocks")) or load_day_blocks_from_mirror(horizon)
+        else _nb(prop.get("day_blocks")) or _nb(load_day_blocks_from_mirror(horizon))
     )
-    if study_blocks is not None:
+    if no_study:
+        blocks = []
+    elif study_blocks is not None:
         blocks = normalize_study_blocks(study_blocks)
     else:
         blocks = study_blocks_from_day_blocks(current_day) or load_study_blocks_from_mirror(horizon)
     if not blocks:
         blocks = _synthetic_pacing_blocks(horizon, overrides)
-    if not blocks and not current_day:
+    if not no_study and not blocks and not current_day:
         raise ValueError(
             "Need study capacity: set wake/bed + study hours, or stamp study slots in Manual → Range."
         )
@@ -1697,6 +1589,8 @@ def chat(
         f"USER:\n{msg}\n\n"
         "Return a full revised day_blocks list (edit any block) plus task_queue; reply briefly.\n"
         "Sleep MUST be overnight end<start spanning to morning wake (e.g. 23:00→06:30), never 23:00→00:00."
+        + plan_limits.instruction(study_hours_per_day)
+        + (ZERO_STUDY_INSTRUCTION if no_study else "")
     )
 
     model, result = _ask_gemini(
@@ -1705,8 +1599,8 @@ def chat(
         max_tokens=3600,
         timeout=60.0,
     )
-    task_queue = validate_task_queue(result.get("task_queue"), ctx["measured"])
-    if not task_queue:
+    task_queue = [] if no_study else validate_task_queue(result.get("task_queue"), ctx["measured"])
+    if not no_study and not task_queue:
         # Keep prior queue if model forgot
         task_queue = validate_task_queue(prop.get("task_queue"), ctx["measured"])
 
@@ -1721,17 +1615,13 @@ def chat(
         day_out = _merge_day_blocks_with_assignments(current_day, assignments) if assignments else current_day
     elif not day_out and assignments:
         day_out = _merge_day_blocks_with_assignments([], assignments)
-    day_out = solidify_day_blocks(day_out or current_day, task_queue, overrides)
+    day_out = day_out or current_day
     if not day_out and not task_queue:
         raise ValueError("Could not revise the plan — try rephrasing.")
 
     reply = str(result.get("reply") or "").strip()[:600]
     if not reply:
         reply = "Updated the day blocks from your note."
-    # Acknowledge solidify intent when user asked to fill gaps
-    if any(w in msg.lower() for w in ("solidify", "fill", "gap", "empty", "dense")) and "gap" not in reply.lower():
-        reply = (reply + " Filled open gaps wake→bed with study/breaks.").strip()[:600]
-
     next_chat = [*transcript, {"role": "user", "text": msg}, {"role": "assistant", "text": reply}]
     return _proposal_from_result(
         model=model,
@@ -1743,6 +1633,7 @@ def chat(
         blocks=blocks,
         measured=ctx["measured"],
         chat=next_chat,
+        study_hours=study_hours_per_day, wake_hm=wake_hm, bedtime_hm=bedtime_hm,
         proposal_id=str(prop.get("proposal_id") or "")[:8] or None,
         day_blocks=day_out,
     )

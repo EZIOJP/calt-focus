@@ -17,7 +17,8 @@ var CALT_BIBLE_URL = "http://127.0.0.1:5180/bible";
 var CALT_PRODUCTIVITY_URL = "http://127.0.0.1:5180/productivity?tab=plan";
 var CALT_ORIGIN = "http://127.0.0.1:5180";
 /** Suggested heartbeat while tabs are active (seconds). Server may override via intervals. */
-var GATE_POLL_ACTIVE_S = 300;
+// 60s keeps gate_heartbeat.json fresh; calt_enforcer closes Edge if stale (>300s).
+var GATE_POLL_ACTIVE_S = 60;
 /** Min gap between gate-alert POSTs (ms). */
 var GATE_ALERT_GAP_MS = 45000;
 
@@ -328,6 +329,13 @@ var APPEAL_ALLOW_STORAGE_KEY = "appealAllows";
 /** Default local Qwen via Ollama — matches Focus `calt:focus-llm-host:v1`. */
 var QWEN_DEFAULT_BASE = "http://127.0.0.1:11434/v1";
 var QWEN_DEFAULT_MODEL = "qwen2.5:3b";
+/**
+ * Permanent hard-off (user decision, 2026-11-30): Quinn / local Qwen never runs
+ * from the Gate — no Ollama/OpenJarvis calls, no appeals, no vision check.
+ * Not controlled by Focus Home, the popup, or stored prefs. Blocks fall back to
+ * SoftLand rules + keyword scoring only. Flip only by editing this line on purpose.
+ */
+var QWEN_HARD_OFF = true;
 
 /** Offline keyword seed — prefer server block_keywords_list. */
 var FALLBACK_BLOCK_KEYWORDS = [

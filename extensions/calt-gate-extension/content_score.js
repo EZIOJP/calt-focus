@@ -19,6 +19,20 @@
   var mode = "free";
   var inspectMode = false;
   var lastNative = null;
+  var language = "und";
+  var lastSample = "";
+  function detectLanguage(parts) {
+    const sample = (parts.title + " " + parts.body).slice(0,1500);
+    if (sample === lastSample) return;
+    lastSample = sample;
+    language = document.documentElement.lang || "und";
+    if (!ext().i18n?.detectLanguage || sample.length < 24) return;
+    ext().i18n.detectLanguage(sample, function(result) {
+      if (ext().runtime.lastError || sample !== lastSample) return;
+      const best = result?.languages?.[0];
+      if (best && best.percentage >= 50 && best.language !== "und") language = best.language;
+    });
+  }
 
   function ext() {
     return typeof chrome !== "undefined" && chrome.runtime ? chrome : browser;
@@ -265,6 +279,7 @@
       "</span>" +
       '<span class="pill">mode ' +
       escapeHtml(mode) +
+      " · language " + escapeHtml(language) +
       "</span>" +
       '<span class="pill">sample #' +
       sampleIndex +
@@ -347,7 +362,17 @@
       return;
 
     var parts = collectHaystack();
+    detectLanguage(parts);
     var scored = scorePageHaystack(parts.hay);
+    // Exclude duplicate navigation labels. Keep the existing appeal and allow checks.
+    var signal = globalThis.caltTextSignal?.(parts.body, language);
+    if (signal && scored.score < signal.score) {
+      const bonus = signal.score - scored.score;
+      scored.score = signal.score;
+      scored.matched.push(signal.term);
+      scored.details.push({term:signal.lang+" · "+signal.term,weight:bonus,hits:1,used:1,contrib:bonus});
+      for (const row of scored.details) row.pct = Math.round(row.contrib*1000/scored.score)/10;
+    }
     var th =
       (typeof CONTENT_SCORE_THRESHOLDS !== "undefined" && CONTENT_SCORE_THRESHOLDS[mode]) ||
       { warn: 5, lock: 10, maxSamples: 3 };
@@ -361,7 +386,7 @@
 
     function requestLock() {
       stopped = true;
-      if (timer) clearInterval(timer);
+      if (timer) { clearInterval(timer); timer = null; }
       function resumeScoring(delayMs) {
         stopped = false;
         warned = true;

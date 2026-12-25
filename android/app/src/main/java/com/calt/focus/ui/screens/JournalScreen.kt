@@ -34,6 +34,9 @@ fun JournalScreen(
             color = MutedText,
             style = MaterialTheme.typography.bodyMedium,
         )
+        VoiceJournal { draft ->
+            onChange(if (text.isBlank()) draft else text.trimEnd() + "\n" + draft)
+        }
         OutlinedTextField(
             value = text,
             onValueChange = onChange,

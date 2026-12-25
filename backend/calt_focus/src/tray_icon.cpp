@@ -119,6 +119,7 @@ void TrayIcon::PopupMenu() {
   POINT pt{};
   GetCursorPos(&pt);
   HMENU menu = CreatePopupMenu();
+  HMENU enf = CreatePopupMenu();
   HMENU adv = CreatePopupMenu();
 
   AppendMenuW(menu, MF_STRING, ID_OPEN, L"Open Focus");
@@ -126,8 +127,20 @@ void TrayIcon::PopupMenu() {
   AppendMenuW(menu, MF_STRING, ID_PLAN, L"Open Plan");
   AppendMenuW(menu, MF_STRING, ID_SETTINGS, L"Open Settings");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, ID_RUN, L"Ensure enforcer + open");
-  AppendMenuW(menu, MF_STRING, ID_RESTART_ENFORCER, L"Restart CALT (enforcer + UI)");
+
+  // Built-in Enforcer Manager — inspect status and recover/start/stop/deploy from inside Focus.
+  std::wstring enfStatus =
+      enforcer_status_fn_ ? enforcer_status_fn_() : L"Status: unknown";
+  AppendMenuW(enf, MF_STRING | MF_GRAYED, ID_ENFORCER_STATUS, enfStatus.c_str());
+  AppendMenuW(enf, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(enf, MF_STRING, ID_RUN, L"Start / Recover enforcer");
+  AppendMenuW(enf, MF_STRING, ID_RESTART_ENFORCER, L"Restart enforcer + reload UI (Admin)");
+  AppendMenuW(enf, MF_STRING, ID_STOP_ENFORCER, L"Stop enforcer (Admin)");
+  AppendMenuW(enf, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(enf, MF_STRING, ID_DEPLOY_ENFORCER, L"Make CALT Focus permanent (Admin)");
+  AppendMenuW(enf, MF_STRING, ID_CONSOLE_ENFORCER, L"Run standalone enforcer in console");
+  AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(enf), L"Enforcer Manager");
+
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, ID_RELOAD_UI, L"Reload UI");
   AppendMenuW(menu, MF_STRING, ID_UPDATE_UI, L"Update UI (rebuild + reload)");
@@ -222,6 +235,15 @@ LRESULT TrayIcon::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
       case ID_RESTART_ENFORCER:
         if (on_restart_enforcer_) on_restart_enforcer_();
+        return 0;
+      case ID_STOP_ENFORCER:
+        if (on_stop_enforcer_) on_stop_enforcer_();
+        return 0;
+      case ID_DEPLOY_ENFORCER:
+        if (on_deploy_enforcer_) on_deploy_enforcer_();
+        return 0;
+      case ID_CONSOLE_ENFORCER:
+        if (on_console_enforcer_) on_console_enforcer_();
         return 0;
       case ID_QUIT:
         if (on_quit_) on_quit_();

@@ -1,0 +1,7 @@
+Read docs/cursor-prompts/complete-shell-checklist.md in the calt-focus repo (C:\Users\Lenovo\Desktop\calt-focus) in full before doing anything. It covers the 9-item Focus shell checklist, verified file paths, current state, SOLID architecture rules, safety constraints, the phased plan, and starter questions.
+
+Important: the vanilla-JS HTML shell (frontend/shell/js/pages/*.js) was deleted at HEAD (commit a6b90b2). The live UI is the React SPA in the Study sibling repo (C:\Users\Lenovo\Desktop\Cognitive-Aware Learning Tutor\src). Question Q0 in the doc decides which surface we build in.
+
+Before writing any code, read the codebase, then ask me ALL your clarifying questions in ONE message, grouped by checklist item, numbered, each with your proposed default answer. Wait for my answers, then implement phase by phase without asking more questions unless something is blocking.
+
+Use the starter questions in section 7 of the doc as a base (trim what the code already answers, add your own, keep the safety questions). Do not edit any file until I've answered. Never weaken the enforcer, SoftLand, Arm lock, UNLOCK / DEVICE LOCK confirms, or uninstall protection, and never hard-code cursor.exe into kill lists.

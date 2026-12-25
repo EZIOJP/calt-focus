@@ -31,21 +31,50 @@ object NoteFormat {
         return listed + extra
     }
 
-    /** Returns CALT topic cards, or falls back to splitting generic Markdown by `## ` headings. */
+    /** Returns CALT topic cards, or falls back to splitting generic Markdown by `## ` / `### ` headings or page chunks. */
     fun cards(markdown: String): List<NoteTopic> {
         val structured = topics(markdown)
         if (structured.isNotEmpty()) return structured
         val h2 = Regex("""^##\s+(.+)$""", RegexOption.MULTILINE)
-        val hits = h2.findAll(markdown).toList()
-        if (hits.isEmpty()) return emptyList()
-        return hits.mapIndexedNotNull { i, hit ->
-            val start = hit.range.last + 1
-            val end = hits.getOrNull(i + 1)?.range?.first ?: markdown.length
-            val body = markdown.substring(start, end).trim()
-            val title = hit.groupValues[1].trim()
-            if (body.isBlank() || title.equals("Topic Index", ignoreCase = true)) null
-            else NoteTopic(id = "C${i + 1}", title = title, body = body)
+        val h3 = Regex("""^###\s+(.+)$""", RegexOption.MULTILINE)
+        val hits = h2.findAll(markdown).toList().ifEmpty { h3.findAll(markdown).toList() }
+        if (hits.isNotEmpty()) {
+            val out = mutableListOf<NoteTopic>()
+            val intro = markdown.substring(0, hits.first().range.first).trim()
+            if (intro.length >= 40) {
+                out += NoteTopic(id = "C0", title = "Overview", body = intro)
+            }
+            hits.forEachIndexed { i, hit ->
+                val start = hit.range.last + 1
+                val end = hits.getOrNull(i + 1)?.range?.first ?: markdown.length
+                val body = markdown.substring(start, end).trim()
+                val title = hit.groupValues[1].trim()
+                if (body.isNotBlank() && !title.equals("Topic Index", ignoreCase = true)) {
+                    out += NoteTopic(id = "C${i + 1}", title = title, body = body)
+                }
+            }
+            if (out.isNotEmpty()) return out
         }
+        // Long plain-Markdown fallback: split into readable ~2200-char cards at paragraph boundaries
+        val clean = markdown.trim()
+        if (clean.length <= 2400) return emptyList()
+        val pages = mutableListOf<NoteTopic>()
+        val paras = clean.split(Regex("""\n{2,}"""))
+        val buf = StringBuilder()
+        var pageNum = 1
+        for (p in paras) {
+            if (buf.isNotEmpty() && buf.length + p.length + 2 > 2200) {
+                pages += NoteTopic(id = "P$pageNum", title = "Page $pageNum", body = buf.toString().trim())
+                buf.clear()
+                pageNum++
+            }
+            if (buf.isNotEmpty()) buf.append("\n\n")
+            buf.append(p)
+        }
+        if (buf.isNotBlank()) {
+            pages += NoteTopic(id = "P$pageNum", title = "Page $pageNum", body = buf.toString().trim())
+        }
+        return pages
     }
 
     fun quizzes(topic: NoteTopic, notePath: String): List<NoteQuiz> {
