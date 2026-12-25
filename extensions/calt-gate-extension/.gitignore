@@ -1,3 +1,6 @@
 node_modules/
 v2_bundle.js
+service_worker.js
+offscreen.js
+/content_v2.js
 *.log

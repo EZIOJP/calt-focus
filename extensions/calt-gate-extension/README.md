@@ -14,6 +14,8 @@ npm test
 
 `npm run build` regenerates `service_worker.js`, `offscreen.js`, `content_v2.js`, bumps `manifest.json`, and writes `backend/calt_msg_host/src/host_seed.generated.h`.
 
+Those generated files are not stored in Git. After a fresh checkout, merge, pull, or branch switch, run `npm ci` and `npm run build` before loading or reloading the extension. Git may delete the generated files during those operations.
+
 Then **Reload** the unpacked extension at `edge://extensions`.
 
 Rebuild native SoftLand after seed changes:

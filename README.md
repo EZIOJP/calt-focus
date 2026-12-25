@@ -221,7 +221,7 @@ npm run build:focus
 scripts\run\run_calt_desktop.bat
 ```
 
-Load the Gate extension from `extensions/calt-gate-extension` in Edge (unpacked). Use the tray to open Focus and **Reload UI** after UI updates.
+Build Gate, then load `extensions/calt-gate-extension` in Edge (unpacked). After a fresh checkout, merge, pull, or branch switch, run `npm ci` and `npm run build` in that folder before reloading the extension. Git may delete the generated files. Use the tray to open Focus and **Reload UI** after UI updates.
 
 Watch setup: [`docs/WEARABLES.md`](docs/WEARABLES.md).  
 Body care sidecar: [`docs/BODY_CARE.md`](docs/BODY_CARE.md) · `scripts\run\run_bodycare_sidecar.bat`

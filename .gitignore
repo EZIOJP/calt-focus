@@ -37,6 +37,7 @@ debug-*.log
 # Build leftovers / locks
 **/build_quitout/
 **/build_stage/
+backend/calt_focus/build_quitfix/
 **/*.lock
 data/productivity/behavior/enforcer_owner.lock
 # ZeppBridge local token + paths (never commit secrets)

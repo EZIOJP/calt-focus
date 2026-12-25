@@ -7,6 +7,16 @@
 
 Load unpacked from Edge `edge://extensions`.
 
+Gate generated files are not stored in Git: `service_worker.js`, `offscreen.js`, root `content_v2.js`, and `v2_bundle.js`. A fresh checkout, and any merge, pull, or branch switch that includes this change, can remove those files from disk. Before loading or reloading Gate, run:
+
+```bat
+cd extensions\calt-gate-extension
+npm ci
+npm run build
+```
+
+Then reload the unpacked extension. Edit `background.js` / `gate_policy.js` / `src/`, not the generated files.
+
 ## Native host (required)
 
 ```powershell
@@ -25,8 +35,11 @@ Study `:8000` is **not** required. Optional debug: `caltGateHttpFallback=true` i
 ## Rebuild after JS edits
 
 ```bat
-powershell -File scripts\build_extension_workers.ps1
+cd extensions\calt-gate-extension
+npm run build
 ```
+
+`scripts\build_extension_workers.ps1` is not in this repo. Gate rebuilds with `npm run build` or `node scripts/build.mjs` from `calt-gate-extension`. After a merge, pull, or branch switch, run `npm ci` and `npm run build` again before reloading the extension, because Git may delete the generated files.
 
 Edit `background.js` / `gate_policy.js` / `telemetry.js` — **not** `service_worker.js` (generated).
 
