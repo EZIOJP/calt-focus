@@ -119,9 +119,13 @@ Devotion reader with mark-done slots that open the day gate.
 
 ### Gate — tab-local SoftLand lock
 
-Edge extension redirects distraction tabs. Progress, time left to unlock, and shortcuts stay on the locked page — other tabs untouched.
+Edge extension redirects distraction tabs. The lock page shows the live rule, mode, bedtime, current plan block, and today’s routine blocks. Other tabs stay untouched.
 
 ![Gate · YouTube blocked in STUDY](docs/screenshots/09-gate-youtube-blocked.png)
+
+### Learning — notes, questions, due review
+
+Focus `/study` is the learning hub: one note per lecture, question database, due review, and low-mastery questions. Learning content comes from the local learning service. SoftLand and Arm stay on the C++ enforcer.
 
 ### Appearance · Data · Advanced
 
@@ -158,6 +162,8 @@ Deep rules: [`docs/BLOCKING_RULES.md`](docs/BLOCKING_RULES.md).
 | **End of day** | Plan vs actual + sleep + sit/stand wrap · **Tomorrow’s one fix** · Close-the-day seal |
 | **Calendar & Plan** | Day/week/month, drag blocks, routines, sleep windows, actuals overlay |
 | **Bible & Journal** | Reader + morning/afternoon/evening devotion · mark done · journal autosave |
+| **Learning** | `/study` hub · lecture notes · questions · due review · low mastery |
+| **Android companion** | Phone hub sync · usage · spend from SMS / notifications / Gmail · blocker profiles |
 | **Body care** | Sit/stand + eye rest + optional webcam posture; MediaPipe sidecar + in-app recalibrate |
 | **Game sleeper** | Low-CPU Focus while gaming — models off, slow polls, optional tray hide |
 | **Settings** | Overview · Blocks · Unlock · Day · Appearance · Profile · Data · Advanced |
@@ -224,7 +230,8 @@ scripts\run\run_calt_desktop.bat
 Build Gate, then load `extensions/calt-gate-extension` in Edge (unpacked). After a fresh checkout, merge, pull, or branch switch, run `npm ci` and `npm run build` in that folder before reloading the extension. Git may delete the generated files. Use the tray to open Focus and **Reload UI** after UI updates.
 
 Watch setup: [`docs/WEARABLES.md`](docs/WEARABLES.md).  
-Body care sidecar: [`docs/BODY_CARE.md`](docs/BODY_CARE.md) · `scripts\run\run_bodycare_sidecar.bat`
+Body care sidecar: [`docs/BODY_CARE.md`](docs/BODY_CARE.md) · `scripts\run\run_bodycare_sidecar.bat`  
+Phone hub: `scripts\run\start_phone_hub.bat` · [`docs/ANDROID_COMPANION.md`](docs/ANDROID_COMPANION.md)
 
 ---
 
@@ -236,14 +243,19 @@ CALT Focus app          Window + tray (WebView UI)
         │ writes          commands to the enforcer
         ▼
 Enforcer service        Site rules · Arm kills · day loop · tracking
-        ▲
-Gate (Edge)      ────── soft decisions + tab tracking
+        │ writes          productivity.db, then JSON mirrors
+        ▼
+Gate (Edge)      ────── reads softland_policy.json + tab tracking
+Phone hub               Android companion on :8767 / :8768
+Learning service        Notes, questions, review on :8000
 
 Sync host (optional)    Watch / Health ingest on the LAN
 Body-care sidecar       MediaPipe → body_care.json (opt-in webcam)
 ```
 
-Everything important lives on disk: SQLite + small JSON mirrors. No account required. SoftLand never couples to attention scores.
+Plan blocks, Bible completion, and SoftLand goals are saved in `data/productivity/productivity.db`. The enforcer then publishes mirrors such as `plan_blocks.json`, `bible_devotion.json`, and `softland_policy.json`. Gate and the Focus UI read those mirrors. SoftLand never couples to attention scores.
+
+The Android companion uses a hub ingest key and local TLS. On the phone it parses bank SMS, payment notifications, and Gmail receipts, then syncs summaries to the PC. Live spend snapshots and hub private keys stay on this machine. Architecture notes: [`docs/ANDROID_COMPANION.md`](docs/ANDROID_COMPANION.md).
 
 ---
 
@@ -257,6 +269,7 @@ Everything important lives on disk: SQLite + small JSON mirrors. No account requ
 | [BODY_CARE.md](docs/BODY_CARE.md) | Sit/stand, eye rest, sidecar, recalibrate |
 | [FE_FLOWS.md](docs/FE_FLOWS.md) | Screen flows |
 | [WEARABLES.md](docs/WEARABLES.md) | Watch → PC |
+| [ANDROID_COMPANION.md](docs/ANDROID_COMPANION.md) | Phone hub, secret keys, message reading |
 | [screenshots/](docs/screenshots/) | Product surface captures |
 | [examples/](docs/examples/) | Sample export + charts |
 | [AGENTS.md](AGENTS.md) | Contributor notes |
