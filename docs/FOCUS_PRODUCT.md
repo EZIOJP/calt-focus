@@ -18,6 +18,7 @@ A **unified desktop productivity + learning shell**: SoftLand site gates, Arm ki
 | Bible / Journal / morning gates | enforcer + overlays — **Bible → Plan → Apply/Confirm** (plan-first; no Home short-session create) |
 | Browser SoftLand | Gate + `calt_msg_host` |
 | Wearables | **ZeppBridge** pull → mirrors; CALT Sync `:8765` optional |
+| Android companion | Phone hub `:8767` / `:8768`; ingest key + TLS; on-device SMS, notification, and Gmail parsing. See [`ANDROID_COMPANION.md`](ANDROID_COMPANION.md) |
 | Export / import SoftLand lists / update check | Settings → **Data** |
 | **Body care** | Settings → **Day** — sit/stand + eye rest; optional Human.js webcam **or** Python MediaPipe sidecar → `body_care.json` (Health + export) |
 | **Game sleeper** | Settings → Unlock — low-CPU Focus while gaming (unload attention models, slow polls, optional tray hide). SoftLand ≠ Arm unchanged |

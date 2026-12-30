@@ -1,0 +1,39 @@
+{
+  "synced_at": "2026-12-29T13:35:53.113491+00:00",
+  "month": "2026-12",
+  "month_spend_inr": 328.0,
+  "budget": { "total": 0.0 },
+  "by_category_inr": { "FOOD_ORDER": 328.0 },
+  "recent_events": [
+    {
+      "id": "example-sms-1",
+      "category": "FOOD_ORDER",
+      "title": "Paid Example Merchant",
+      "amount_inr": 328.0,
+      "time": "2026-12-29T16:23:19",
+      "start_ms": 0,
+      "source": "SMS"
+    },
+    {
+      "id": "example-notification-1",
+      "category": "FOOD_ORDER",
+      "title": "Example order notification",
+      "amount_inr": null,
+      "time": "2026-12-29T16:23:27",
+      "start_ms": 0,
+      "source": "NOTIFICATION"
+    },
+    {
+      "id": "example-gmail-1",
+      "category": "FOOD_ORDER",
+      "title": "Example Gmail receipt",
+      "amount_inr": null,
+      "time": "2026-12-28T01:55:42",
+      "start_ms": 0,
+      "source": "GMAIL"
+    }
+  ],
+  "total_events": 3,
+  "todos": [{ "text": "Example reminder parsed from a message", "done": false }],
+  "journal": ""
+}

@@ -1,0 +1,29 @@
+{
+  "synced_at": "2026-11-29T23:27:39",
+  "backup_created_at_ms": 0,
+  "month": "2026-11",
+  "month_spend_inr": 328.0,
+  "budget": { "total": 0 },
+  "by_category_inr": { "FOOD_ORDER": 328.0 },
+  "total_events": 2,
+  "recent_events": [
+    {
+      "id": "example-drive-sms-1",
+      "category": "FOOD_ORDER",
+      "title": "Paid Example Merchant",
+      "amount_inr": 328.0,
+      "time": "2026-11-29T16:23:19",
+      "start_ms": 0,
+      "source": "SMS"
+    },
+    {
+      "id": "example-drive-notification-1",
+      "category": "FOOD_ORDER",
+      "title": "Example order notification",
+      "amount_inr": null,
+      "time": "2026-11-29T18:13:28",
+      "start_ms": 0,
+      "source": "NOTIFICATION"
+    }
+  ]
+}

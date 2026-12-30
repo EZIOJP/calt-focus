@@ -43,6 +43,10 @@ data/productivity/behavior/enforcer_owner.lock
 # ZeppBridge local token + paths (never commit secrets)
 data/productivity/behavior/zeppbridge.json
 data/productivity/behavior/*.migrated
+# Phone hub TLS private key and live message-derived spend mirrors
+data/productivity/behavior/hub_tls/
+data/productivity/behavior/phone_snapshot.json
+data/productivity/behavior/phone_drive_summary.json
 
 scripts/installer/Output/
 
