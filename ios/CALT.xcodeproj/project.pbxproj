@@ -199,7 +199,7 @@
 		};
 		B10000000000000000000002 /* ShieldConfig */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = B10000000000000000000032 /* Build configuration list for PBXNativeTarget "ShieldConfig" */;
+			buildConfigurationList = B10000000000000000000033 /* Build configuration list for PBXNativeTarget "ShieldConfig" */;
 			buildPhases = (
 				B10000000000000000000003 /* Sources */,
 				B10000000000000000000005 /* Frameworks */,
@@ -216,7 +216,7 @@
 		};
 		C10000000000000000000002 /* ShieldAction */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = C10000000000000000000032 /* Build configuration list for PBXNativeTarget "ShieldAction" */;
+			buildConfigurationList = C10000000000000000000033 /* Build configuration list for PBXNativeTarget "ShieldAction" */;
 			buildPhases = (
 				C10000000000000000000003 /* Sources */,
 				C10000000000000000000005 /* Frameworks */,
@@ -545,7 +545,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		B10000000000000000000032 /* Build configuration list for PBXNativeTarget "ShieldConfig" */ = {
+		B10000000000000000000033 /* Build configuration list for PBXNativeTarget "ShieldConfig" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				B10000000000000000000043 /* Debug */,
@@ -554,7 +554,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		C10000000000000000000032 /* Build configuration list for PBXNativeTarget "ShieldAction" */ = {
+		C10000000000000000000033 /* Build configuration list for PBXNativeTarget "ShieldAction" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				C10000000000000000000043 /* Debug */,
