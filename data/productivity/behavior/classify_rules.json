@@ -5,7 +5,12 @@
   "productive_threshold": 60,
   "app_rules": [
     {
-      "pattern": "code|cursor|pycharm|intellij|webstorm|vim|neovim|emacs|sublime|notepad\\+\\+",
+      "pattern": "cursor\\.exe",
+      "category": "Cursor (non-study)",
+      "score": 15
+    },
+    {
+      "pattern": "code|pycharm|intellij|webstorm|vim|neovim|emacs|sublime|notepad\\+\\+",
       "category": "IDE / Code Editor",
       "score": 95
     },
@@ -70,9 +75,14 @@
       "score": 10
     },
     {
-      "pattern": "steam|epicgameslauncher|battle\\.net|origin|eadesktop|ealauncher|ubisoft|upc\\.exe|rockstar|gog|galaxy.?client|itch\\.exe|xbox|gamingservices|gamebar|roblox|minecraft|valorant|csgo|dota2|league|start_protected_game|gameoverlayui|steamwebhelper|steamservice|win64-shipping|win32-shipping",
+      "pattern": "steam|epicgameslauncher|battle\\.net|origin|eadesktop|ealauncher|ubisoft|upc\\.exe|rockstar|gog|galaxy.?client|itch\\.exe|xbox|gamingservices|gamebar|roblox|minecraft|valorant|csgo|dota2|league|start_protected_game|gameoverlayui|steamwebhelper|steamservice|win64-shipping|win32-shipping|mhur\\.exe|mhur\\b|myheroacademia|ultra.?rumble|my\\s*hero\\s*ultra",
       "category": "Gaming",
       "score": 10
+    },
+    {
+      "pattern": "openjarvis-desktop|openjarvis",
+      "category": "AI Assistant",
+      "score": 70
     },
     {
       "pattern": "taskmgr|perfmon|processexplorer|resmon|task manager",

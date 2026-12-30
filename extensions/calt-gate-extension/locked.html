@@ -26,7 +26,16 @@ h1{font-size:clamp(25px,5vw,36px);letter-spacing:-.035em;line-height:1.2;margin:
 h2,.label{font-size:12px;text-transform:uppercase;letter-spacing:.12em;font-weight:650;color:var(--dim)}
 .label{display:flex;align-items:center;gap:7px;color:#ffcb83}
 .label svg{color:inherit}
-#body{color:#c5d4d7}
+
+#body{font-size:17px;line-height:1.55;color:#e1edef}
+.reason{display:block;color:#ffcb83;font-size:14px;font-weight:600;margin:18px 0 3px}
+details{padding:0 30px;border-top:1px solid var(--line)}
+details[open]{padding-bottom:18px}
+summary{cursor:pointer;padding:15px 0;font-weight:600;color:#c6d6dc}
+summary::marker{color:var(--mint)}
+summary:hover,summary:focus-visible{color:var(--mint)}
+@media(max-width:480px){details{padding-inline:20px}}
+
 #tempAllowBox{margin-top:13px}
 .temp-msg{display:inline}
 .badge{background:#183834;color:var(--mint);border-radius:20px;padding:3px 11px;font-size:13px;font-weight:600}
@@ -34,6 +43,17 @@ h2,.label{font-size:12px;text-transform:uppercase;letter-spacing:.12em;font-weig
 .track{height:7px;border-radius:6px;background:#2a393f;overflow:hidden;margin:10px 0}
 .track div{background:var(--mint);height:100%;border-radius:inherit}
 .detail{margin-top:14px;padding-top:13px;border-top:1px solid var(--line);font-size:14px}
+.routine-list{list-style:none;margin:12px 0 0;padding:0}
+.routine-list li{padding:8px 0;border-top:1px solid var(--line);font-size:14px;color:#c5d4d7}
+.routine-list li:first-child{border-top:0;padding-top:0}
+.routine-list li{display:flex;justify-content:space-between;gap:12px}
+.routine-list .now{color:var(--mint);font-weight:650}
+.card{margin-top:12px;padding:16px;border:1px solid #364b54;border-radius:14px;background:#132026}
+.card .front{font-size:18px;font-weight:650;margin:8px 0}
+.card .back{color:#c5d4d7;white-space:pre-wrap}
+.card .opts,.card .rates{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.card button.ok{border-color:var(--mint)}
+.card button.bad{border-color:#ff8d8d}
 .link-row{margin-top:13px}
 a,button{display:inline-flex;align-items:center;justify-content:center;gap:14px;padding:10px 16px;font:600 14px "Segoe UI",sans-serif;border-radius:10px;border:1px solid #364b54;background:#1b2b33;color:#e1eff2;text-decoration:none;cursor:pointer;max-width:100%}
 a::after{content:"→";color:var(--mint)}
@@ -54,9 +74,11 @@ footer{justify-content:center;margin:15px 0 0}
 </header>
 <article>
 <section class="hero">
-<div class="label"><svg width="15" height="16" viewBox="0 0 18 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="8" width="14" height="10" rx="2"/><path d="M5 8V5a4 4 0 0 1 8 0v3m-4 4v3"/></svg>Page blocked</div>
+<div class="label" id="kindLabel"><svg width="15" height="16" viewBox="0 0 18 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="8" width="14" height="10" rx="2"/><path d="M5 8V5a4 4 0 0 1 8 0v3m-4 4v3"/></svg>Page blocked</div>
 <h1 id="title">This tab</h1>
+<p class="reason">Why it’s blocked</p>
 <p id="body"></p>
+
 <div id="tempAllowBox" hidden>
 <button type="button" id="tempAllowBtn" disabled>Allow for 60 seconds</button>
 <p class="temp-msg" role="status" id="tempAllowMsg"></p>
@@ -64,9 +86,20 @@ footer{justify-content:center;margin:15px 0 0}
 </section>
 <section aria-label="Today" id="stats">Checking today’s progress…</section>
 <section id="shortcuts">
-<h2>Continue in this tab</h2>
+<h2>Open a study link</h2>
 <nav id="links" aria-label="Shortcuts"></nav>
 </section>
+<details aria-label="Learn" id="learn">
+<summary>Review notes</summary>
+<p class="muted" id="learnStatus">Checking due cards…</p>
+<div id="cardMount"></div>
+</details>
+<details aria-label="Today’s routine" id="routine">
+<summary>Today’s schedule</summary>
+<p id="checks"></p>
+<p class="muted" id="routineStatus">Waiting for today’s plan…</p>
+<ul class="routine-list" id="routineList"></ul>
+</details>
 </article>
 <footer>Manage blocking rules in CALT Focus on your PC.</footer>
 </main>

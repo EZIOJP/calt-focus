@@ -1,0 +1,47 @@
+{
+  "date": "2026-11-25",
+  "received_at": "2026-11-25T16:43:58.148602+00:00",
+  "screen_minutes": 343,
+  "distraction_minutes": 166,
+  "unlocks": 37,
+  "top_apps": [
+    {
+      "label": "Instagram",
+      "minutes": 126
+    },
+    {
+      "label": "Swiggy",
+      "minutes": 40
+    },
+    {
+      "label": "WhatsApp",
+      "minutes": 32
+    },
+    {
+      "label": "YouTube",
+      "minutes": 30
+    },
+    {
+      "label": "Chrome",
+      "minutes": 26
+    },
+    {
+      "label": "CALT Focus",
+      "minutes": 21
+    },
+    {
+      "label": "launcher",
+      "minutes": 16
+    },
+    {
+      "label": "Zomato",
+      "minutes": 13
+    }
+  ],
+  "spend_inr": 4999.0,
+  "bible": {
+    "morning": true,
+    "afternoon": true,
+    "evening": true
+  }
+}

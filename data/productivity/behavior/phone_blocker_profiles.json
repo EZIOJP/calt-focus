@@ -1,0 +1,70 @@
+{
+  "updated_at": "2026-12-01T22:14:22+00:00",
+  "enabled": true,
+  "profiles": {
+    "focus": [
+      "com.amazon.avod.thirdpartyclient",
+      "com.facebook.katana",
+      "com.google.android.youtube",
+      "com.instagram.android",
+      "com.netflix.mediaclient",
+      "com.reddit.frontpage",
+      "com.snapchat.android",
+      "com.twitter.android",
+      "com.zhiliaoapp.musically",
+      "in.startv.hotstar"
+    ],
+    "bible": [
+      "com.amazon.avod.thirdpartyclient",
+      "com.application.zomato",
+      "com.facebook.katana",
+      "com.flipkart.android",
+      "com.google.android.youtube",
+      "com.instagram.android",
+      "com.myntra.android",
+      "com.netflix.mediaclient",
+      "com.reddit.frontpage",
+      "com.snapchat.android",
+      "com.twitter.android",
+      "com.zhiliaoapp.musically",
+      "in.amazon.mShop.android.shopping",
+      "in.startv.hotstar",
+      "in.swiggy.android"
+    ],
+    "bedtime": [
+      "com.amazon.avod.thirdpartyclient",
+      "com.application.zomato",
+      "com.facebook.katana",
+      "com.flipkart.android",
+      "com.google.android.youtube",
+      "com.instagram.android",
+      "com.myntra.android",
+      "com.netflix.mediaclient",
+      "com.reddit.frontpage",
+      "com.snapchat.android",
+      "com.twitter.android",
+      "com.zhiliaoapp.musically",
+      "in.amazon.mShop.android.shopping",
+      "in.startv.hotstar",
+      "in.swiggy.android"
+    ],
+    "strict": [
+      "com.amazon.avod.thirdpartyclient",
+      "com.application.zomato",
+      "com.facebook.katana",
+      "com.flipkart.android",
+      "com.google.android.youtube",
+      "com.instagram.android",
+      "com.myntra.android",
+      "com.netflix.mediaclient",
+      "com.reddit.frontpage",
+      "com.snapchat.android",
+      "com.twitter.android",
+      "com.zhiliaoapp.musically",
+      "in.amazon.mShop.android.shopping",
+      "in.startv.hotstar",
+      "in.swiggy.android"
+    ],
+    "free": []
+  }
+}

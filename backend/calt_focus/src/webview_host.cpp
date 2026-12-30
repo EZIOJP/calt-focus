@@ -640,7 +640,7 @@ class MsgHandler final : public ICoreWebView2WebMessageReceivedEventHandler {
       else if (action == "update_stack") wp = 11;
       else if (action == "apply_update") wp = 12;
       else if (action == "run_stack" || action == "ensure_enforcer") wp = 13;
-      else if (action == "start_api") wp = 14;
+      else if (action == "start_api" || action == "start_learning") wp = 14;
       else if (action == "start_frontend") wp = 15;
       else if (action == "start_web_stack") wp = 16;
       else if (action == "sleeper_on") wp = 17;

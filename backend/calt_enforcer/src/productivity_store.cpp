@@ -567,7 +567,10 @@ void ProductivityUnlock() {
 }
 
 bool ProductivityStoreOpen(const std::wstring& dbPath) {
-  ProductivityStoreClose();
+  // Focus opens this store from the embedded enforcer and from in-process Bible
+  // commands. A second open must keep the live handle; closing it drops the
+  // Bible write that marks SoftLand goals done.
+  if (gDb) return true;
   if (!gStoreCsInit) {
     InitializeCriticalSection(&gStoreCs);
     gStoreCsInit = true;

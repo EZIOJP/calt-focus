@@ -6,6 +6,10 @@ struct ProductivitySoftland;
 void DayLoopReconcileFocusTarget(ProductivitySoftland& s, const std::wstring& behaviorDir,
                                  int previousMinutes);
 
+/** If today's confirmed plan has study time and the focus target is 0, copy the
+ *  study minutes onto the target and drop a zero-target free grant. */
+bool DayLoopBlendFocusFromPlan(const std::wstring& behaviorDir);
+
 /** Ensure productivity_day_tasks DDL. */
 void DayLoopEnsureSchema();
 

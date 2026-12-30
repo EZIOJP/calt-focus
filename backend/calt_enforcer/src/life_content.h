@@ -25,6 +25,9 @@ bool LifeBibleTick(int userId, const std::string& book, int chapter, bool done,
                    const std::wstring& bibleDataDir, const std::wstring& behaviorDir,
                    std::string* outStateJson);
 
+/** If today's Bible row is already complete, publish SoftLand goals Gate reads. */
+bool LifeBibleReconcileSoftland(int userId, const std::wstring& behaviorDir);
+
 bool LifeBibleHeartbeat(int userId, const std::string& book, int chapter, bool focused,
                         const std::wstring& bibleDataDir, std::string* outStateJson);
 

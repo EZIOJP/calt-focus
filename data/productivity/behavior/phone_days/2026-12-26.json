@@ -1,0 +1,57 @@
+{
+  "date": "2026-12-26",
+  "received_at": "2026-12-26T09:56:34.562203+00:00",
+  "screen_minutes": 237,
+  "distraction_minutes": 44,
+  "unlocks": 17,
+  "top_apps": [
+    {
+      "label": "Chrome",
+      "minutes": 69
+    },
+    {
+      "label": "Phone",
+      "minutes": 55
+    },
+    {
+      "label": "Instagram",
+      "minutes": 33
+    },
+    {
+      "label": "CALT Focus",
+      "minutes": 29
+    },
+    {
+      "label": "NoBrokerHood",
+      "minutes": 12
+    },
+    {
+      "label": "YouTube",
+      "minutes": 11
+    },
+    {
+      "label": "Personal Call Recorder",
+      "minutes": 10
+    },
+    {
+      "label": "Maps",
+      "minutes": 7
+    }
+  ],
+  "spend_inr": 1024.0,
+  "month_spend_inr": 119197.18000000001,
+  "budget_total_inr": 0.0,
+  "spend_by_category_inr": {
+    "PAYMENT": 60461.350000000006,
+    "SHOPPING": 26088.55,
+    "TRAIN_JOURNEY": 23627.6,
+    "FOOD_ORDER": 6511.459999999998,
+    "GROCERIES": 4519.0,
+    "BILLS": 1884.95
+  },
+  "bible": {
+    "morning": true,
+    "afternoon": true,
+    "evening": false
+  }
+}

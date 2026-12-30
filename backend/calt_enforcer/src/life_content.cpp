@@ -1047,7 +1047,11 @@ bool LifeBibleTick(int userId, const std::string& book, int chapter, bool done,
   // Recompute from chapters_completed after rewrite
   met = CountCompleted(doc) >= 1 || (done && ChaptersCompletedHas(doc, key));
   // SoftLand goals must update or morning overlay never unlocks.
-  if (!PublishBibleDone(done ? true : met, behaviorDir)) return false;
+  const bool publishDone = done ? true : met;
+  if (!PublishBibleDone(publishDone, behaviorDir) &&
+      !PublishBibleDone(publishDone, behaviorDir)) {
+    return false;
+  }
   PublishDevotionMirrorBestEffort(bibleDataDir, behaviorDir, userId);
   if (outStateJson) *outStateJson = BuildStateJson(doc, assigned);
   return true;
@@ -1213,6 +1217,47 @@ bool SetGoalsDateField(const char* key, bool done, const std::wstring& behaviorD
   PublishSoftlandMirror(behaviorDir, s);
   ProductivityBumpSeq();
   return true;
+}
+
+bool LifeBibleReconcileSoftland(int userId, const std::wstring& behaviorDir) {
+  if (behaviorDir.empty() || !gDb) return false;
+  LifeEnsureTables();
+  const std::string day = LocalDateYmd();
+  std::string doc;
+  if (!LoadDayRow(userId, day, &doc) || doc.empty()) return false;
+
+  ProductivitySoftland s;
+  if (!ProductivityLoadSoftland(s)) return false;
+  bool bibleDone = false;
+  std::string bibleDate;
+  JsonGetBoolLocal(s.document_json, "bible_done", &bibleDone);
+  JsonGetStringLocal(s.document_json, "bible_done_for_date", &bibleDate);
+  const bool morningMet = CountCompleted(doc) >= 1;
+  bool changed = false;
+  if (morningMet && !(bibleDone && bibleDate == day)) {
+    if (!PublishBibleDone(true, behaviorDir)) return false;
+    changed = true;
+  }
+
+  bool aftDone = false;
+  bool eveDone = false;
+  JsonGetBoolLocal(doc, "afternoon_done", &aftDone);
+  JsonGetBoolLocal(doc, "evening_done", &eveDone);
+  std::string aftDate;
+  std::string eveDate;
+  if (!ProductivityLoadSoftland(s)) return changed;
+  JsonGetStringLocal(s.document_json, "bible_afternoon_for_date", &aftDate);
+  JsonGetStringLocal(s.document_json, "bible_evening_for_date", &eveDate);
+  if (aftDone && aftDate != day) {
+    if (!SetGoalsDateField("bible_afternoon_for_date", true, behaviorDir)) return changed;
+    changed = true;
+  }
+  if (eveDone && eveDate != day) {
+    if (!SetGoalsDateField("bible_evening_for_date", true, behaviorDir)) return changed;
+    changed = true;
+  }
+  if (changed) PublishDayLoopMirror(behaviorDir);
+  return changed;
 }
 
 bool LifeBibleDevotionSlotOpen(const std::string& slot) {

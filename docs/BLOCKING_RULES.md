@@ -171,9 +171,13 @@ Shared tokens today: `porn`, `watch_list`, `incubation`.
 | `free_window` / `reward_day` / `allow_list` | allow paths (no lock page) |
 | `morning_bible` / `morning_plan` | Gate interstitial / Focus morning overlay |
 
-**Do not drive user-facing Blocker copy from live `reason` strings** until native
-and any HTTP-fallback vocab are fully aligned; prefer the static wording in
-[Goals “Blocker” board](#goals-blocker-board-product-shape).
+The Gate lock page (`locked.html`) now shows the live redirect token, mode,
+bedtime, incubation, current plan block, and today’s routine blocks so a block
+can be checked against the real rule. Cards on that page are learning only and
+never change SoftLand or Arm.
+
+Prefer those live fields over a generic “site blocked” line. HTTP fallback stays
+off for Focus.
 
 Voice canonicalization: `backend/behavior/voice_agent/block_dialogues.py` → `KIND_ALIASES`.
 
@@ -472,6 +476,7 @@ New calendar day (DayLoopTick)
   → Plan-first: Apply / Confirm on Plan tab (no Home short-session create)
   → Seed kill list (games/social presets + cursor.exe) if empty / missing cursor
   → Sites + cursor blocked until productive minutes ≥ daily_focus
+  → Confirmed study blocks set daily_focus. A 0 target is not kept while those blocks exist, and it does not grant free time.
   → DayLoopMaybeGrantGoalFree → free_until EOD; drop cursor.exe; pause Arm (porn stays)
 ```
 

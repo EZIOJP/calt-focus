@@ -1,0 +1,47 @@
+{
+  "date": "2026-11-28",
+  "received_at": "2026-11-28T15:42:29.144831+00:00",
+  "screen_minutes": 536,
+  "distraction_minutes": 104,
+  "unlocks": 45,
+  "top_apps": [
+    {
+      "label": "CALT Focus",
+      "minutes": 261
+    },
+    {
+      "label": "Instagram",
+      "minutes": 104
+    },
+    {
+      "label": "Drive",
+      "minutes": 37
+    },
+    {
+      "label": "launcher",
+      "minutes": 30
+    },
+    {
+      "label": "Google",
+      "minutes": 25
+    },
+    {
+      "label": "Chrome",
+      "minutes": 23
+    },
+    {
+      "label": "Files by Google",
+      "minutes": 20
+    },
+    {
+      "label": "Messages",
+      "minutes": 13
+    }
+  ],
+  "spend_inr": 311.69,
+  "bible": {
+    "morning": true,
+    "afternoon": true,
+    "evening": true
+  }
+}

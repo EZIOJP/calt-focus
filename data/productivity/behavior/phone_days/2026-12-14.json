@@ -1,0 +1,57 @@
+{
+  "date": "2026-12-14",
+  "received_at": "2026-12-14T05:19:33.581038+00:00",
+  "screen_minutes": 112,
+  "distraction_minutes": 60,
+  "unlocks": 10,
+  "top_apps": [
+    {
+      "label": "Live Transcribe & Sound Notifications",
+      "minutes": 20
+    },
+    {
+      "label": "Instagram",
+      "minutes": 19
+    },
+    {
+      "label": "Reddit",
+      "minutes": 15
+    },
+    {
+      "label": "YouTube",
+      "minutes": 13
+    },
+    {
+      "label": "X",
+      "minutes": 13
+    },
+    {
+      "label": "Swiggy",
+      "minutes": 9
+    },
+    {
+      "label": "launcher",
+      "minutes": 6
+    },
+    {
+      "label": "Amazon",
+      "minutes": 5
+    }
+  ],
+  "spend_inr": 6650.0,
+  "month_spend_inr": 60386.23,
+  "budget_total_inr": 0.0,
+  "spend_by_category_inr": {
+    "PAYMENT": 21250.79,
+    "SHOPPING": 20718.05,
+    "TRAIN_JOURNEY": 13407.0,
+    "GROCERIES": 2049.0,
+    "FOOD_ORDER": 1765.88,
+    "BILLS": 1684.95
+  },
+  "bible": {
+    "morning": true,
+    "afternoon": false,
+    "evening": false
+  }
+}

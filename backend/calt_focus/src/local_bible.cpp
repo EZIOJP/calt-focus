@@ -29,6 +29,8 @@ std::wstring ResolveProductivityDbPath() {
 bool EnsureLocalStore() {
   std::lock_guard<std::mutex> lk(gLocalInitMu);
   if (gLocalStoreReady) return true;
+  ProductivityLockGuard storeLock;
+  if (gLocalStoreReady) return true;
   const std::wstring dbPath = ResolveProductivityDbPath();
   if (!ProductivityStoreOpen(dbPath)) return false;
   ProductivityMigrateAndImport(SoftlandPolicyPath());
@@ -345,6 +347,7 @@ void LocalBibleRefreshMirrors() {
   const std::wstring bibleDir = DataBibleDir();
   ProductivityLockGuard lock;
   PublishBibleDevotionMirror(behaviorDir, bibleDir, 1);
+  LifeBibleReconcileSoftland(1, behaviorDir);
   PublishJournalMirrors(behaviorDir, 1);
   PublishDayLoopMirror(behaviorDir);
 }

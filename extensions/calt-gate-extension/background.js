@@ -721,6 +721,10 @@ async function applyGatePayload(g, opts) {
     daily_goal_minutes: g.daily_goal_minutes ?? null,
     suggested_links: Array.isArray(g.suggested_links) ? g.suggested_links : [],
     current_block: g.current_block || null,
+    today_blocks: Array.isArray(g.today_blocks) ? g.today_blocks : [],
+    last_app_kill: g.last_app_kill || null,
+    bedtime_active: Boolean(g.bedtime_active),
+    incubation_active: Boolean(g.incubation_active),
     scheduled_study: g.scheduled_study || null,
     morning: {
       next: morning.next || "open",
@@ -754,6 +758,43 @@ async function applyGatePayload(g, opts) {
   await syncDeclarativeWatchBlock({ force: forceDnr || opts.force });
   await syncDeclarativePornBlock({ force: forceDnr || opts.force });
   scheduleGatePollAlarm();
+  void maybeShowAppBlock(gateCache);
+}
+
+function killIsRecent(at) {
+  if (!at) return false;
+  var ms = Date.parse(String(at).replace(" ", "T"));
+  if (!Number.isFinite(ms)) return false;
+  var age = Date.now() - ms;
+  return age >= 0 && age < 90000;
+}
+
+async function maybeShowAppBlock(g) {
+  var kill = g && g.last_app_kill;
+  if (!kill || !kill.exe || !killIsRecent(kill.at)) return;
+  var key = String(kill.at) + "|" + String(kill.exe) + "|" + String(kill.reason || "");
+  try {
+    var stored = await extAPI.storage.local.get(["lastShownAppKill"]);
+    if (stored && stored.lastShownAppKill === key) return;
+    await extAPI.storage.local.set({ lastShownAppKill: key });
+    var url =
+      lockedPageUrl() +
+      "?app=" +
+      encodeURIComponent(String(kill.exe)) +
+      "&why=" +
+      encodeURIComponent(String(kill.reason || "arm"));
+    var tabs = await extAPI.tabs.query({});
+    for (var i = 0; i < tabs.length; i++) {
+      var tabUrl = tabs[i] && (tabs[i].url || tabs[i].pendingUrl) || "";
+      if (tabUrl.indexOf("locked.html") >= 0 && tabUrl.indexOf("app=") >= 0) {
+        await extAPI.tabs.update(tabs[i].id, { url: url, active: true });
+        return;
+      }
+    }
+    await extAPI.tabs.create({ url: url, active: true });
+  } catch (e) {
+    /* Browser may be closed; the kill itself already happened. */
+  }
 }
 
 async function pollGate(opts) {

@@ -1,0 +1,54 @@
+{
+  "date": "2026-11-29",
+  "received_at": "2026-11-29T17:57:12.684529+00:00",
+  "screen_minutes": 448,
+  "distraction_minutes": 140,
+  "unlocks": 38,
+  "top_apps": [
+    {
+      "label": "Instagram",
+      "minutes": 112
+    },
+    {
+      "label": "CALT Focus",
+      "minutes": 66
+    },
+    {
+      "label": "Zomato",
+      "minutes": 65
+    },
+    {
+      "label": "launcher",
+      "minutes": 42
+    },
+    {
+      "label": "Drive",
+      "minutes": 37
+    },
+    {
+      "label": "Settings",
+      "minutes": 31
+    },
+    {
+      "label": "Swiggy",
+      "minutes": 23
+    },
+    {
+      "label": "Reddit",
+      "minutes": 21
+    }
+  ],
+  "spend_inr": 328.0,
+  "month_spend_inr": 47375.17,
+  "budget_total_inr": 0.0,
+  "spend_by_category_inr": {
+    "PAYMENT": 46412.479999999996,
+    "FOOD_ORDER": 639.69,
+    "GROCERIES": 323.0
+  },
+  "bible": {
+    "morning": true,
+    "afternoon": true,
+    "evening": true
+  }
+}

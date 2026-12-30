@@ -869,7 +869,9 @@ std::string HandleOp(const std::string& op, const std::string& payload,
       if (!ProductivityReplaceJsonValue(s.document_json, "goals", goals)) return "policy_key_missing";
       DayLoopReconcileFocusTarget(s, behaviorDir, previousMinutes);
     }
-    return SaveAndPublish(s, behaviorDir);
+    std::string saved = SaveAndPublish(s, behaviorDir);
+    if (saved.empty() && op == "softland.patch_goals") DayLoopBlendFocusFromPlan(behaviorDir);
+    return saved;
   }
   if (op == "softland.set_reward_day") {
     bool active = false;

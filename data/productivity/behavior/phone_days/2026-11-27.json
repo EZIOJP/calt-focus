@@ -1,0 +1,47 @@
+{
+  "date": "2026-11-27",
+  "received_at": "2026-11-27T17:36:02.254719+00:00",
+  "screen_minutes": 310,
+  "distraction_minutes": 110,
+  "unlocks": 46,
+  "top_apps": [
+    {
+      "label": "Instagram",
+      "minutes": 84
+    },
+    {
+      "label": "CALT Focus",
+      "minutes": 82
+    },
+    {
+      "label": "Google",
+      "minutes": 53
+    },
+    {
+      "label": "launcher",
+      "minutes": 28
+    },
+    {
+      "label": "Chrome",
+      "minutes": 20
+    },
+    {
+      "label": "Reddit",
+      "minutes": 19
+    },
+    {
+      "label": "YouTube",
+      "minutes": 7
+    },
+    {
+      "label": "WhatsApp",
+      "minutes": 6
+    }
+  ],
+  "spend_inr": 0.0,
+  "bible": {
+    "morning": true,
+    "afternoon": true,
+    "evening": true
+  }
+}

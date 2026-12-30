@@ -1,0 +1,14 @@
+{
+  "date": "2026-11-26",
+  "received_at": "2026-11-26T14:57:04.850022+00:00",
+  "screen_minutes": 0,
+  "distraction_minutes": 0,
+  "unlocks": 72,
+  "top_apps": [],
+  "spend_inr": 0.0,
+  "bible": {
+    "morning": true,
+    "afternoon": true,
+    "evening": true
+  }
+}

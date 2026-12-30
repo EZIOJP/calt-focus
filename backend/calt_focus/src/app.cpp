@@ -1142,21 +1142,97 @@ void FocusApp::StartWebStack() {
   RefreshTrayTip();
 }
 
+namespace {
+
+bool LaunchLearningSidecar() {
+  // Learning content only. SoftLand/Arm/Plan stay on the C++ enforcer.
+  const std::wstring root = RepoRoot();
+  const std::wstring localBat = root + L"\\scripts\\run\\start_learning_service.bat";
+  if (GetFileAttributesW(localBat.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = L"cmd.exe /c \"" + localBat + L"\"";
+    const BOOL ok = CreateProcessW(
+        nullptr,
+        cmd.data(),
+        nullptr,
+        nullptr,
+        FALSE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        root.c_str(),
+        &si,
+        &pi);
+    if (ok) {
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      return true;
+    }
+  }
+  wchar_t parent[MAX_PATH]{};
+  wcsncpy_s(parent, root.c_str(), _TRUNCATE);
+  wchar_t* slash = wcsrchr(parent, L'\\');
+  if (!slash) return false;
+  *slash = 0;
+  const std::wstring study = std::wstring(parent) + L"\\Cognitive-Aware Learning Tutor";
+  const std::wstring mainPy = study + L"\\backend\\main.py";
+  if (GetFileAttributesW(mainPy.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+  std::wstring py = study + L"\\.venv\\Scripts\\python.exe";
+  if (GetFileAttributesW(py.c_str()) == INVALID_FILE_ATTRIBUTES) py = L"python";
+  std::wstring cmd = L"\"" + py +
+                     L"\" -m uvicorn backend.main:app --host 127.0.0.1 --port 8000";
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  PROCESS_INFORMATION pi{};
+  const BOOL ok = CreateProcessW(
+      nullptr,
+      cmd.data(),
+      nullptr,
+      nullptr,
+      FALSE,
+      CREATE_NO_WINDOW,
+      nullptr,
+      study.c_str(),
+      &si,
+      &pi);
+  if (!ok) return false;
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return true;
+}
+
+}  // namespace
+
 void FocusApp::StartApiOnly() {
+  if (PortListening(8000)) {
+    RefreshTrayTip();
+    return;
+  }
   if (tray_) {
     tray_->ShowBalloon(
         L"CALT Focus",
-        L"Starting Study API (:8000) — optional; SoftLand/Arm already work offline…");
+        L"Starting learning service (:8000). SoftLand and Arm already work without it.");
   }
-  RunLifecycleCommand(L"ensure-api", true);
+  const std::wstring lifecycle = RepoRoot() + L"\\scripts\\server_lifecycle.py";
+  if (GetFileAttributesW(lifecycle.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    RunLifecycleCommand(L"ensure-api", false);
+  }
+  if (!WaitForPort(8000, 2500)) {
+    LaunchLearningSidecar();
+  }
   WaitForPort(8000, 60000);
   RefreshTrayTip();
   if (tray_) {
     tray_->ShowBalloon(
         L"CALT Focus",
         PortListening(8000)
-            ? L"Study API is up on :8000."
-            : L"Study API not reachable yet — check console.");
+            ? L"Learning service is up on :8000."
+            : L"Learning service not reachable yet. SoftLand is unchanged.");
   }
 }
 

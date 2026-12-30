@@ -1,3 +1,4 @@
+import json
 from io import BytesIO
 from pathlib import Path
 import tempfile
@@ -48,3 +49,15 @@ class PackagingTest(unittest.TestCase):
         (self.ui / "assets/debug.log").write_text("unexpected")
         with self.assertRaisesRegex(ValueError, "Unexpected generated asset"):
             self.build()
+
+    def test_archive_readme_documents_confirm_preflight_and_exact_verse(self):
+        with ZipFile(BytesIO(self.build())) as archive:
+            readme = archive.read("README-QA.txt").decode()
+            corpus = json.loads(
+                archive.read("data/productivity/bible/structured/web.json")
+            )
+            verse = corpus["books"][0]["chapters"][0][0]
+            self.assertIn(verse, readme)
+            self.assertIn("before and\nafter Confirm", readme)
+            self.assertIn("stop if the list is empty, missing, or different", readme)
+            self.assertIn("No policy is bundled", readme)

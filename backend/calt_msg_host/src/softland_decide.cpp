@@ -996,6 +996,108 @@ static std::string ScheduledStudy(const std::wstring& policy, const std::string&
   return result;
 }
 
+static std::string WithUtcZ(std::string iso) {
+  if (iso.empty() || iso == "null") return iso;
+  if (iso.back() == 'Z' || iso.find('+') != std::string::npos) return iso;
+  return iso + "Z";
+}
+
+static int MinutesLeftUntilLocal(const std::string& until, const LocalNow& now) {
+  if (until.size() < 16) return -1;
+  try {
+    const int uh = std::stoi(until.substr(11, 2));
+    const int um = std::stoi(until.substr(14, 2));
+    int left = (uh * 60 + um) - now.minutes;
+    if (until.compare(0, 10, now.ymd) > 0) left += 24 * 60;
+    else if (until.compare(0, 10, now.ymd) < 0) return -1;
+    return left < 0 ? 0 : left;
+  } catch (...) {
+    return -1;
+  }
+}
+
+// Live plan block the enforcer already applied (sleep, meals, study, custom).
+static std::string CurrentBlockJson(const std::string& runtime, const LocalNow& now) {
+  if (runtime.empty()) return "null";
+  const std::string block = ExtractObject(runtime, "plan_block");
+  if (block.empty()) return "null";
+  std::string title, category, mode, until;
+  JsonStringNear(block, "title", &title);
+  JsonStringNear(block, "category", &category);
+  JsonStringNear(block, "mode", &mode);
+  JsonStringNear(block, "until", &until);
+  if (title.empty()) return "null";
+  const int left = MinutesLeftUntilLocal(until, now);
+  std::ostringstream o;
+  o << "{\"title\":\"" << JsonEscape(title) << "\","
+    << "\"category\":\"" << JsonEscape(category) << "\","
+    << "\"mode\":\"" << JsonEscape(mode) << "\","
+    << "\"until\":" << (until.empty() ? "null" : ("\"" + JsonEscape(until) + "\"")) << ","
+    << "\"minutes_left\":" << (left < 0 ? "null" : std::to_string(left)) << "}";
+  return o.str();
+}
+
+// Today's routine blocks, including overnight sleep that started yesterday.
+static std::string TodayBlocksJson(const std::wstring& policy, const LocalNow& now) {
+  const auto file = Narrow(JoinPath(ParentDir(ParentDir(policy)), L"productivity.db"));
+  sqlite3* db = nullptr;
+  if (sqlite3_open_v2(file.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+    sqlite3_close(db);
+    return "[]";
+  }
+  sqlite3_busy_timeout(db, 80);
+  std::tm local{};
+  localtime_s(&local, &now.unix);
+  const sqlite3_int64 day_start = static_cast<sqlite3_int64>(now.unix) - now.minutes * 60 - local.tm_sec;
+  const sqlite3_int64 day_end = day_start + 24 * 60 * 60;
+  sqlite3_stmt* q = nullptr;
+  const char* sql =
+      "SELECT id, title, category, start_at, end_at FROM planner_blocks "
+      "WHERE user_id=1 AND status NOT IN ('cancelled','rolled') "
+      "AND unixepoch(start_at) < ?2 AND unixepoch(end_at) > ?1 "
+      "ORDER BY start_at LIMIT 32";
+  std::ostringstream o;
+  o << "[";
+  int n = 0;
+  if (sqlite3_prepare_v2(db, sql, -1, &q, nullptr) == SQLITE_OK) {
+    sqlite3_bind_int64(q, 1, day_start);
+    sqlite3_bind_int64(q, 2, day_end);
+    while (sqlite3_step(q) == SQLITE_ROW) {
+      const char* title = reinterpret_cast<const char*>(sqlite3_column_text(q, 1));
+      const char* category = reinterpret_cast<const char*>(sqlite3_column_text(q, 2));
+      const char* start = reinterpret_cast<const char*>(sqlite3_column_text(q, 3));
+      const char* end = reinterpret_cast<const char*>(sqlite3_column_text(q, 4));
+      if (n) o << ",";
+      o << "{\"id\":" << sqlite3_column_int(q, 0) << ","
+        << "\"title\":\"" << JsonEscape(title ? title : "") << "\","
+        << "\"category\":\"" << JsonEscape(category ? category : "") << "\","
+        << "\"start_at\":\"" << JsonEscape(WithUtcZ(start ? start : "")) << "\","
+        << "\"end_at\":\"" << JsonEscape(WithUtcZ(end ? end : "")) << "\"}";
+      ++n;
+    }
+  }
+  sqlite3_finalize(q);
+  sqlite3_close(db);
+  o << "]";
+  return o.str();
+}
+
+static std::string LastAppKillJson(const std::wstring& policy) {
+  const std::string body = ReadFileUtf8(JoinPath(ParentDir(policy), L"enforcer_status.json"));
+  if (body.empty()) return "null";
+  std::string exe, reason, line;
+  JsonStringNear(body, "last_kill_exe", &exe);
+  JsonStringNear(body, "last_kill_reason", &reason);
+  JsonStringNear(body, "last_kill", &line);
+  if (exe.empty() && line.empty()) return "null";
+  std::string at = line.size() >= 19 ? line.substr(0, 19) : "";
+  std::ostringstream o;
+  o << "{\"exe\":\"" << JsonEscape(exe) << "\","
+    << "\"reason\":\"" << JsonEscape(reason.empty() ? "arm" : reason) << "\","
+    << "\"at\":" << (at.empty() ? "null" : ("\"" + JsonEscape(at) + "\"")) << "}";
+  return o.str();
+}
+
 std::string SoftlandGateSnapshotJson() {
   std::wstring path = SoftlandPolicyPathW();
   std::string body = ReadFileUtf8(path);
@@ -1153,7 +1255,11 @@ std::string SoftlandGateSnapshotJson() {
     << "\"planning_enabled\":" << JsonBoolLit(planning_enabled) << ","
     << "\"suggested_links\":[],"
     << "\"scheduled_study\":" << ScheduledStudy(path, now.ymd) << ","
-    << "\"current_block\":null,"
+    << "\"current_block\":" << CurrentBlockJson(runtime, now) << ","
+    << "\"today_blocks\":" << TodayBlocksJson(path, now) << ","
+    << "\"last_app_kill\":" << LastAppKillJson(path) << ","
+    << "\"bedtime_active\":" << JsonBoolLit(bedtime_active) << ","
+    << "\"incubation_active\":" << JsonBoolLit(incubating) << ","
     << "\"morning\":{"
     << "\"next\":\"" << JsonEscape(morning_next) << "\","
     << "\"bible_done\":" << JsonBoolLit(bible_today) << ","

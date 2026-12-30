@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-06",
+  "received_at": "2026-12-06T03:05:41.133350+00:00",
+  "screen_minutes": 193,
+  "distraction_minutes": 101,
+  "unlocks": 11,
+  "top_apps": [
+    {
+      "label": "Reddit",
+      "minutes": 80
+    },
+    {
+      "label": "Swiggy",
+      "minutes": 41
+    },
+    {
+      "label": "Google",
+      "minutes": 23
+    },
+    {
+      "label": "Instagram",
+      "minutes": 21
+    },
+    {
+      "label": "Flipkart",
+      "minutes": 8
+    },
+    {
+      "label": "CALT Focus",
+      "minutes": 7
+    },
+    {
+      "label": "launcher",
+      "minutes": 6
+    },
+    {
+      "label": "Google Play Store",
+      "minutes": 3
+    }
+  ],
+  "spend_inr": 387.0,
+  "month_spend_inr": 3097.98,
+  "budget_total_inr": 0.0,
+  "spend_by_category_inr": {
+    "FOOD_ORDER": 1336.88,
+    "PAYMENT": 718.54,
+    "GROCERIES": 706.0,
+    "SHOPPING": 393.05,
+    "BILLS": 228.95
+  },
+  "bible": {
+    "morning": true,
+    "afternoon": false,
+    "evening": false
+  }
+}

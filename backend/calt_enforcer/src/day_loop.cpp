@@ -1,5 +1,6 @@
 #include "day_loop.h"
 #include "confirmed_study.h"
+#include "life_content.h"
 
 #include "plan_gate.h"
 #include "policy_db.h"
@@ -572,8 +573,10 @@ static bool SetConfirmedFocus(ProductivitySoftland& s, const std::wstring& behav
   ConfirmedStudyTime study;
   if (!ReadStudyTime(gDb, today, study)) return false;
   const int old = DailyFocusMinutesFromDoc(s.document_json);
-  const int minutes = DateFieldToday(s.document_json, "focus_override_for_date", today)
-      ? old : study.minutes;
+  // A positive override is a real choice. Zero is not a target while the plan
+  // still has study time — confirm used to keep that zero and unlock the day.
+  const bool manual = DateFieldToday(s.document_json, "focus_override_for_date", today) && old > 0;
+  const int minutes = manual ? old : study.minutes;
   if (!RewriteGoalsObject(s, true, true, false, minutes, today, today)) return false;
   DayLoopReconcileFocusTarget(s, behaviorDir, old);
   return true;
@@ -787,7 +790,28 @@ void DayLoopReconcileFocusTarget(ProductivitySoftland& s, const std::wstring& be
     s.free_until.clear();
 }
 
+bool DayLoopBlendFocusFromPlan(const std::wstring& behaviorDir) {
+  ProductivitySoftland s;
+  if (!ProductivityLoadSoftland(s)) return false;
+  const std::string today = LocalDate();
+  if (!GoalsDoneToday(s.document_json, "plan_confirmed", "plan_confirmed_for_date", today))
+    return false;
+  if (!gDb) return false;
+  ConfirmedStudyTime study;
+  if (!ReadStudyTime(gDb, today, study) || study.minutes <= 0) return false;
+  const int focus = DailyFocusMinutesFromDoc(s.document_json);
+  if (focus > 0) return false;
+
+  const bool bible = GoalsDoneToday(s.document_json, "bible_done", "bible_done_for_date", today);
+  if (!RewriteGoalsObject(s, bible, true, false, study.minutes, today, bible ? today : ""))
+    return false;
+  DayLoopReconcileFocusTarget(s, behaviorDir, 0);
+  return SaveSoftland(s, behaviorDir).empty();
+}
+
 bool DayLoopMaybeGrantGoalFree(const std::wstring& behaviorDir) {
+  DayLoopBlendFocusFromPlan(behaviorDir);
+
   ProductivitySoftland s;
   if (!ProductivityLoadSoftland(s)) return false;
   if (!s.softland_enabled) return false;
@@ -800,6 +824,10 @@ bool DayLoopMaybeGrantGoalFree(const std::wstring& behaviorDir) {
   std::string granted;
   JsonGetString(s.document_json, "goal_free_granted_date", &granted);
   int focus = DailyFocusMinutesFromDoc(s.document_json);
+  if (focus <= 0 && gDb) {
+    ConfirmedStudyTime study;
+    if (ReadStudyTime(gDb, today, study) && study.minutes > 0) return false;
+  }
   if (granted == today) {
     // Older builds saved a changed target with goal_met=false but kept the
     // zero-target grant. Repair it on the first tick after an update.
@@ -958,6 +986,16 @@ bool DayLoopTick(const std::wstring& behaviorDir, const std::wstring& dbPath) {
       }
       if (s.reward_day_active) {
         s.reward_day_active = false;
+        changed = true;
+      }
+    }
+
+    // Chapter completion is the Bible SoT. A missed SoftLand publish must not
+    // keep Gate saying the morning chapter is still pending.
+    if (LifeBibleReconcileSoftland(1, behaviorDir)) {
+      if (ProductivityLoadSoftland(s)) {
+        bibleToday =
+            GoalsDoneToday(s.document_json, "bible_done", "bible_done_for_date", today);
         changed = true;
       }
     }
