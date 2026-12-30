@@ -1,0 +1,32 @@
+name: iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios/**"
+      - "scripts/build/build_ios.ps1"
+      - ".github/workflows/ios-ipa.yml"
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned CALT IPA
+        run: |
+          test -f ios/CALT/www/index.html
+          test -f ios/CALT/www/app.js
+          if [ ! -f ios/CALT/Host.default.json ]; then
+            printf '%s\n' '{ "host": "" }' > ios/CALT/Host.default.json
+          fi
+          xcodebuild -project ios/CALT.xcodeproj -scheme CALT -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/CALT.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" archive
+          mkdir -p build/Payload
+          cp -R build/CALT.xcarchive/Products/Applications/CALT.app build/Payload/CALT.app
+          cd build && zip -r CALT.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CALT-ipa
+          path: build/CALT.ipa

@@ -68,3 +68,14 @@ android/captures/
 android/*.keystore
 android/*.jks
 /.cache/voice/
+
+# Live iPad telemetry mirrors
+data/productivity/behavior/ipad_today.json
+data/productivity/behavior/ipad_days/
+
+# iOS local Tailscale host and Xcode user state
+ios/CALT/Host.default.json
+ios/**/xcuserdata/
+ios/**/DerivedData/
+ios/**/*.xcuserstate
+

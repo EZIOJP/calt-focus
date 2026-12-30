@@ -155,16 +155,66 @@ def focus_now(behavior: Path) -> dict[str, Any]:
     }
 
 
+_BIBLE_BOOKS: list[dict[str, Any]] | None = None
+
+
+def _bible_books() -> list[dict[str, Any]]:
+    global _BIBLE_BOOKS
+    if _BIBLE_BOOKS is not None:
+        return _BIBLE_BOOKS
+    path = Path(__file__).resolve().parents[2] / "data" / "productivity" / "bible" / "structured" / "web.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        books = doc.get("books") if isinstance(doc, dict) else []
+        _BIBLE_BOOKS = books if isinstance(books, list) else []
+    except Exception:
+        _BIBLE_BOOKS = []
+    return _BIBLE_BOOKS
+
+
+def bible_chapter(book: str, chapter: Any) -> list[dict[str, Any]]:
+    needle = "".join(ch for ch in str(book or "").lower() if ch.isalnum())
+    try:
+        number = int(chapter)
+    except (TypeError, ValueError):
+        return []
+    for item in _bible_books():
+        if not isinstance(item, dict):
+            continue
+        names = "".join(ch for ch in str(item.get("name") or item.get("id") or "").lower() if ch.isalnum())
+        if names != needle:
+            continue
+        chapters = item.get("chapters") if isinstance(item.get("chapters"), list) else []
+        if number < 1 or number > len(chapters):
+            return []
+        raw = chapters[number - 1] if isinstance(chapters[number - 1], list) else []
+        verses = []
+        for i, verse in enumerate(raw, start=1):
+            if isinstance(verse, str):
+                verses.append({"number": i, "text": verse})
+            elif isinstance(verse, dict):
+                verses.append({"number": int(verse.get("number") or i), "text": str(verse.get("text") or "").strip()})
+        return verses
+    return []
+
+
 def bible_today(behavior: Path) -> dict[str, Any]:
     doc = _read(behavior / "bible_devotion.json")
 
     def slot(name: str, chapter: Any) -> dict[str, Any]:
         part = doc.get(name) if isinstance(doc.get(name), dict) else {}
         ch = chapter if isinstance(chapter, dict) else part
+        book = (ch or {}).get("book") or part.get("book")
+        chapter_no = (ch or {}).get("chapter") or part.get("chapter")
         return {
-            "book": (ch or {}).get("book") or part.get("book"),
-            "chapter": (ch or {}).get("chapter") or part.get("chapter"),
+            "book": book,
+            "chapter": chapter_no,
+            "label": (ch or {}).get("label") or part.get("label") or (f"{book} {chapter_no}" if book else ""),
             "done": bool(part.get("done") or (ch or {}).get("done")),
+            "prayer": part.get("prayer") or part.get("lords_prayer") or "",
+            "notes": part.get("notes") or "",
+            "note": part.get("note") or "",
+            "verses": bible_chapter(str(book or ""), chapter_no),
         }
 
     return {
@@ -173,6 +223,133 @@ def bible_today(behavior: Path) -> dict[str, Any]:
         "morning": slot("morning", doc.get("today_chapter")),
         "afternoon": slot("afternoon", None),
         "evening": slot("evening", None),
+    }
+
+
+def journal_today(behavior: Path) -> dict[str, Any]:
+    doc = _read(behavior / "journal_today.json")
+    entry = doc.get("journal_entry")
+    if isinstance(entry, dict):
+        text = str(entry.get("content") or "")
+    else:
+        text = str(entry or "")
+    return {
+        "ok": bool(doc),
+        "day": doc.get("day"),
+        "written": bool(doc.get("journal_written")),
+        "entry": text,
+    }
+
+
+def journal_save(text: str) -> tuple[int, dict[str, Any]]:
+    content = (text or "").strip()
+    if not content:
+        return 400, {"ok": False, "detail": "journal is empty"}
+    try:
+        from _gw_pipe import gateway
+    except Exception as e:  # pragma: no cover
+        return 503, {"ok": False, "detail": f"enforcer pipe client unavailable: {e}"}
+    try:
+        res = gateway(
+            "journal.upsert",
+            {"user_id": 1, "title": "iPad", "content": content[:8000], "entry_date": datetime.now().date().isoformat()},
+        )
+    except Exception as e:
+        return 503, {"ok": False, "detail": f"Calt Focus enforcer not reachable: {e}"}
+    ok = bool(res.get("ok", not res.get("error")))
+    return (200 if ok else 409), {"ok": ok, "result": res}
+
+
+def analytics_today(behavior: Path) -> dict[str, Any]:
+    return {"ok": True, "goals": goals_today(behavior), "screen": screen_summary(behavior, days=7)}
+
+
+def health_today(behavior: Path) -> dict[str, Any]:
+    life = _read(behavior / "life_today.json")
+    wearable = _read(behavior / "wearable_day.json")
+    sleep = wearable.get("sleep") if isinstance(wearable.get("sleep"), dict) else {}
+    body = _read(behavior / "body_care.json")
+    sleep_date = str(sleep.get("start_at") or wearable.get("date") or wearable.get("synced_at") or "")[:10]
+    return {
+        "ok": True,
+        "life": life,
+        "sleep_score": sleep.get("score"),
+        "sleep_minutes": sleep.get("total_min"),
+        "sleep_date": sleep_date or None,
+        "body_care": {
+            "stands": body.get("stands") or body.get("stand_count"),
+            "sit_minutes": body.get("sit_minutes"),
+        },
+    }
+
+
+def spend_today(behavior: Path) -> dict[str, Any]:
+    snap = _read(behavior / "phone_snapshot.json")
+    budget = snap.get("budget") if isinstance(snap.get("budget"), dict) else {}
+    return {
+        "ok": True,
+        "month": snap.get("month"),
+        "month_spend_inr": snap.get("month_spend_inr") or 0,
+        "budget_total_inr": budget.get("total") or snap.get("budget_total_inr") or 0,
+        "by_category_inr": snap.get("by_category_inr") or {},
+        "event_count": snap.get("total_events") or 0,
+    }
+
+
+def plan_calendar(behavior: Path, days: int = 7) -> dict[str, Any]:
+    raw = _read(behavior / "plan_blocks.json")
+    blocks = raw.get("blocks") if isinstance(raw.get("blocks"), list) else []
+    local_now = datetime.now().astimezone()
+    start_day = local_now.date()
+    end_day = start_day + timedelta(days=max(1, min(days, 14)) - 1)
+    days_map: dict[str, list[dict[str, Any]]] = {}
+    cursor = start_day
+    while cursor <= end_day:
+        days_map[cursor.isoformat()] = []
+        cursor += timedelta(days=1)
+
+    now_utc = datetime.now(timezone.utc)
+    for b in blocks:
+        if not isinstance(b, dict):
+            continue
+        start, end = _parse_utc(b.get("start_at")), _parse_utc(b.get("end_at"))
+        if not start or not end:
+            continue
+        local_start = start.astimezone()
+        day = local_start.date()
+        if day < start_day or day > end_day:
+            # Overnight sleep that started yesterday still belongs on today if it ends today.
+            local_end = end.astimezone()
+            if not (local_start.date() < start_day <= local_end.date()):
+                continue
+            day = start_day
+        view = _block_view(b, start, end)
+        view["status"] = str(b.get("status") or "scheduled")
+        view["category"] = str(b.get("category") or "")
+        view["current"] = start <= now_utc < end
+        days_map.setdefault(day.isoformat(), []).append(view)
+
+    for items in days_map.values():
+        items.sort(key=lambda item: str(item.get("start_at") or ""))
+
+    routines = raw.get("routines") if isinstance(raw.get("routines"), list) else []
+    return {
+        "ok": True,
+        "from": start_day.isoformat(),
+        "to": end_day.isoformat(),
+        "days": [{"date": day, "blocks": days_map[day]} for day in days_map],
+        "routines": [
+            {
+                "title": r.get("title"),
+                "category": r.get("category"),
+                "start_time": r.get("start_time"),
+                "end_time": r.get("end_time"),
+                "days": r.get("days") or [],
+                "enabled": bool(r.get("enabled", True)),
+            }
+            for r in routines
+            if isinstance(r, dict)
+        ],
     }
 
 
@@ -354,8 +531,71 @@ def _pc_screen_by_day(behavior: Path, days: int = 10) -> tuple[dict[str, dict[st
     return by_day, top_pc
 
 
+def _clamp_minutes(value: Any, cap: int = 1440) -> int:
+    try:
+        n = int(value or 0)
+    except (TypeError, ValueError):
+        n = 0
+    return max(0, min(cap, n))
+
+
+def load_ipad_day(behavior: Path, day: str | None = None) -> dict[str, Any]:
+    day = (day or datetime.now().date().isoformat())[:10]
+    doc = _read(behavior / "ipad_days" / f"{day}.json")
+    if day == datetime.now().date().isoformat() and not doc:
+        doc = _read(behavior / "ipad_today.json")
+    return doc if isinstance(doc, dict) else {}
+
+
+def save_ipad_day(behavior: Path, body: dict[str, Any]) -> dict[str, Any]:
+    """Store iPad telemetry separately so Android phone_today.json stays intact."""
+    day = str(body.get("date") or datetime.now().date().isoformat())[:10]
+    prev = load_ipad_day(behavior, day)
+    surfaces = body.get("surfaces") if isinstance(body.get("surfaces"), dict) else {}
+    top_apps = body.get("top_apps") if isinstance(body.get("top_apps"), list) else []
+    if not top_apps:
+        top_apps = [
+            {"label": str(label)[:60], "minutes": _clamp_minutes(minutes)}
+            for label, minutes in surfaces.items()
+        ]
+    calt_minutes = _clamp_minutes(body.get("calt_minutes", prev.get("calt_minutes")))
+    if "screen_minutes" in body and body.get("screen_minutes") is not None:
+        screen_minutes = _clamp_minutes(body.get("screen_minutes"))
+    else:
+        screen_minutes = _clamp_minutes(prev.get("screen_minutes"))
+    record = {
+        "date": day,
+        "received_at": datetime.now(timezone.utc).isoformat(),
+        "device": "ipad",
+        "screen_minutes": screen_minutes,
+        "calt_minutes": calt_minutes,
+        "distraction_minutes": _clamp_minutes(body.get("distraction_minutes", prev.get("distraction_minutes"))),
+        "opens": _clamp_minutes(body.get("opens", prev.get("opens")), cap=10_000),
+        "reading_minutes": _clamp_minutes(body.get("reading_minutes", prev.get("reading_minutes"))),
+        "notes_minutes": _clamp_minutes(body.get("notes_minutes", prev.get("notes_minutes"))),
+        "pencil_minutes": _clamp_minutes(body.get("pencil_minutes", prev.get("pencil_minutes"))),
+        "top_apps": [
+            {"label": str(a.get("label") or "")[:60], "minutes": _clamp_minutes(a.get("minutes"))}
+            for a in (top_apps or prev.get("top_apps") or [])[:12]
+            if isinstance(a, dict)
+        ],
+        "journal": str((body.get("journal") or prev.get("journal") or "")[:4000]),
+        "last_note": str((body.get("last_note") or prev.get("last_note") or "")[:180]),
+        "added": body.get("added") if isinstance(body.get("added"), list) else (prev.get("added") or []),
+    }
+    if record["screen_minutes"] <= 0:
+        record["screen_minutes"] = record["calt_minutes"]
+    out_dir = behavior / "ipad_days"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(record, indent=2)
+    (out_dir / f"{day}.json").write_text(text, encoding="utf-8")
+    if day == datetime.now().date().isoformat():
+        (behavior / "ipad_today.json").write_text(text, encoding="utf-8")
+    return {"ok": True, "date": day, "ipad": record}
+
+
 def screen_summary(behavior: Path, days: int = 10) -> dict[str, Any]:
-    """Combined PC + Phone screen time for today and the last N days."""
+    """Combined PC + Phone + iPad screen time for today and the last N days."""
     days = max(1, min(30, int(days)))
     today = datetime.now().date()
     today_str = today.isoformat()
@@ -363,22 +603,28 @@ def screen_summary(behavior: Path, days: int = 10) -> dict[str, Any]:
 
     history: list[dict[str, Any]] = []
     today_phone_doc: dict[str, Any] = {}
+    today_ipad_doc: dict[str, Any] = {}
     for back in range(days - 1, -1, -1):
         d_str = (today - timedelta(days=back)).isoformat()
         pc_min = int(round((pc_by_day.get(d_str) or {}).get("total_s", 0.0) / 60.0))
         ph_doc = _read(behavior / "phone_days" / f"{d_str}.json")
+        ip_doc = load_ipad_day(behavior, d_str)
         if d_str == today_str:
             today_phone_doc = ph_doc
+            today_ipad_doc = ip_doc
         ph_min = int(ph_doc.get("screen_minutes") or 0)
+        ip_min = int(ip_doc.get("screen_minutes") or 0)
         history.append(
             {
                 "date": d_str,
                 "pc_minutes": pc_min,
                 "phone_minutes": ph_min,
-                "combined_minutes": pc_min + ph_min,
+                "ipad_minutes": ip_min,
+                "combined_minutes": pc_min + ph_min + ip_min,
                 "pc_hours": round(pc_min / 60.0, 2),
                 "phone_hours": round(ph_min / 60.0, 2),
-                "combined_hours": round((pc_min + ph_min) / 60.0, 2),
+                "ipad_hours": round(ip_min / 60.0, 2),
+                "combined_hours": round((pc_min + ph_min + ip_min) / 60.0, 2),
             }
         )
 
@@ -388,12 +634,16 @@ def screen_summary(behavior: Path, days: int = 10) -> dict[str, Any]:
     pc_study_today = int(round(pc_today.get("study_s", 0.0) / 60.0))
     ph_min_today = int(today_phone_doc.get("screen_minutes") or 0)
     ph_dist_today = int(today_phone_doc.get("distraction_minutes") or 0)
+    ip_min_today = int(today_ipad_doc.get("screen_minutes") or 0)
+    ip_dist_today = int(today_ipad_doc.get("distraction_minutes") or 0)
     ph_apps = today_phone_doc.get("top_apps") if isinstance(today_phone_doc.get("top_apps"), list) else []
+    ip_apps = today_ipad_doc.get("top_apps") if isinstance(today_ipad_doc.get("top_apps"), list) else []
     pc_apps_list = [{"label": k, "minutes": v} for k, v in pc_top.items()]
 
     combined_apps = sorted(
         [{"label": f"PC · {a['label']}", "minutes": a["minutes"], "device": "pc"} for a in pc_apps_list]
-        + [{"label": f"Phone · {a.get('label', '')}", "minutes": int(a.get("minutes") or 0), "device": "phone"} for a in ph_apps if isinstance(a, dict)],
+        + [{"label": f"Phone · {a.get('label', '')}", "minutes": int(a.get("minutes") or 0), "device": "phone"} for a in ph_apps if isinstance(a, dict)]
+        + [{"label": f"iPad · {a.get('label', '')}", "minutes": int(a.get("minutes") or 0), "device": "ipad"} for a in ip_apps if isinstance(a, dict)],
         key=lambda x: -x["minutes"],
     )[:16]
 
@@ -407,10 +657,15 @@ def screen_summary(behavior: Path, days: int = 10) -> dict[str, Any]:
             "phone_minutes": ph_min_today,
             "phone_distraction_minutes": ph_dist_today,
             "phone_unlocks": int(today_phone_doc.get("unlocks") or 0),
-            "combined_minutes": pc_min_today + ph_min_today,
-            "combined_distraction_minutes": pc_dist_today + ph_dist_today,
+            "ipad_minutes": ip_min_today,
+            "ipad_calt_minutes": int(today_ipad_doc.get("calt_minutes") or 0),
+            "ipad_distraction_minutes": ip_dist_today,
+            "ipad_opens": int(today_ipad_doc.get("opens") or 0),
+            "combined_minutes": pc_min_today + ph_min_today + ip_min_today,
+            "combined_distraction_minutes": pc_dist_today + ph_dist_today + ip_dist_today,
             "pc_top_apps": pc_apps_list,
             "phone_top_apps": ph_apps,
+            "ipad_top_apps": ip_apps,
             "combined_top_apps": combined_apps,
         },
         "history": history,
@@ -447,6 +702,9 @@ def goals_today(behavior: Path) -> dict[str, Any]:
         "focus_goal_minutes": focus_goal_min,
         "pc_distraction_minutes": sc["pc_distraction_minutes"],
         "phone_distraction_minutes": sc["phone_distraction_minutes"],
+        "ipad_minutes": sc.get("ipad_minutes", 0),
+        "ipad_calt_minutes": sc.get("ipad_calt_minutes", 0),
+        "ipad_opens": sc.get("ipad_opens", 0),
         "combined_distraction_minutes": comb_dist,
         "distraction_cap_minutes": distraction_cap_min,
         "distraction_over": comb_dist > distraction_cap_min,
@@ -500,7 +758,7 @@ body{{background:#0d0e10;color:#f2f2f0;font-family:system-ui,sans-serif;max-widt
 </style></head><body>
 <h2>Calt Focus — Screen Time &amp; Combined Goals ({sc['date']})</h2>
 <div class="cards">
-  <div class="card"><div class="muted">Combined Today</div><div class="big">{fmt(t['combined_minutes'])}</div><div class="muted">PC {fmt(t['pc_minutes'])} · Phone {fmt(t['phone_minutes'])}</div></div>
+  <div class="card"><div class="muted">Combined Today</div><div class="big">{fmt(t['combined_minutes'])}</div><div class="muted">PC {fmt(t['pc_minutes'])} · Phone {fmt(t['phone_minutes'])} · iPad {fmt(t.get('ipad_minutes') or 0)}</div></div>
   <div class="card"><div class="muted">Combined Distraction</div><div class="big" style="color:{'#e05252' if g['distraction_over'] else '#8fd6cc'}">{fmt(g['combined_distraction_minutes'])} / {fmt(g['distraction_cap_minutes'])}</div><div class="muted">PC {fmt(g['pc_distraction_minutes'])} · Phone {fmt(g['phone_distraction_minutes'])}</div></div>
   <div class="card"><div class="muted">Daily Goal Score</div><div class="big">{g['score']}/100</div><div class="muted">Study {fmt(g['focus_minutes'])}/{fmt(g['focus_goal_minutes'])} · Bible {g['bible_done']}/3</div></div>
 </div>

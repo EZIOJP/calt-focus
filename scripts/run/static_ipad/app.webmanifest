@@ -1,0 +1,10 @@
+{
+  "name": "CALT",
+  "short_name": "CALT",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b1722",
+  "theme_color": "#0b1722",
+  "icons": [{ "src": "/icon.png", "type": "image/png", "sizes": "any" }]
+}
