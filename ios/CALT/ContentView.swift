@@ -33,7 +33,6 @@ struct ContentView: View {
             BlockPicker()
         }
         .task {
-            blocks.refreshAuth()
             while !Task.isCancelled {
                 await blocks.syncFromPC()
                 try? await Task.sleep(nanoseconds: 30_000_000_000)

@@ -7,14 +7,23 @@ import UserNotifications
 final class BlockStore: ObservableObject {
     static let shared = BlockStore()
 
-    @Published var authorized = AuthorizationCenter.shared.authorizationStatus == .approved
+    @Published var authorized = false
     @Published var picking = false
     @Published var profile = "focus"
     @Published var shieldsOn = false
     @Published var selection = FamilyActivitySelection()
 
-    private let store = ManagedSettingsStore()
+    private var store: ManagedSettingsStore?
     private let defaults = UserDefaults.standard
+
+    private init() {}
+
+    private func settingsStore() -> ManagedSettingsStore {
+        if let store { return store }
+        let created = ManagedSettingsStore()
+        store = created
+        return created
+    }
 
     func refreshAuth() {
         authorized = AuthorizationCenter.shared.authorizationStatus == .approved
@@ -68,12 +77,14 @@ final class BlockStore: ObservableObject {
 
     func apply(blocked: Bool, profile: String) {
         load(profile: profile)
+        refreshAuth()
         guard authorized else {
             shieldsOn = false
             return
         }
         ShieldShare.blocked = blocked && profile != "free"
         ShieldShare.profile = profile
+        let store = settingsStore()
         if blocked && profile != "free" {
             store.shield.applications = selection.applicationTokens.isEmpty ? nil : selection.applicationTokens
             store.shield.applicationCategories = selection.categoryTokens.isEmpty

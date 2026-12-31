@@ -15,8 +15,8 @@ enum HostStore {
             let url = Bundle.main.url(forResource: "Host.default", withExtension: "json"),
             let data = try? Data(contentsOf: url),
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: String]
-        else { return "" }
-        return json["host"] ?? ""
+        else { return "w3qpny.tail09c478.ts.net:8443" }
+        return (json["host"] ?? "").isEmpty ? "w3qpny.tail09c478.ts.net:8443" : (json["host"] ?? "")
     }
 
     static func normalize(_ raw: String) -> String {

@@ -22,15 +22,18 @@ struct WebAppView: UIViewRepresentable {
         view.navigationDelegate = context.coordinator
         context.coordinator.webView = view
         context.coordinator.startPushingTelemetry()
-        if let url = URL(string: "calt://app/") {
-            view.load(URLRequest(url: url))
-        }
+        context.coordinator.loadApp(in: view)
         return view
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        let changed = context.coordinator.host != host
+        context.coordinator.host = host
         context.coordinator.scheme.host = host
         context.coordinator.webView = uiView
+        if changed {
+            context.coordinator.loadApp(in: uiView)
+        }
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -67,8 +70,22 @@ struct WebAppView: UIViewRepresentable {
         weak var webView: WKWebView?
         private var timer: Timer?
 
+        var host: String
+
         init(host: String) {
+            self.host = host
             scheme = AppSchemeHandler(host: host)
+        }
+
+        func loadApp(in view: WKWebView) {
+            let host = HostStore.normalize(self.host)
+            if !host.isEmpty, let remote = URL(string: "https://\(host)/") {
+                view.load(URLRequest(url: remote, timeoutInterval: 20))
+                return
+            }
+            if let bundled = URL(string: "calt://app/") {
+                view.load(URLRequest(url: bundled))
+            }
         }
 
         func startPushingTelemetry() {
@@ -119,7 +136,25 @@ struct WebAppView: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
+            let allowed = HostStore.normalize(self.host)
+            if url.scheme == "https", let hostName = url.host, allowed.hasPrefix(hostName) {
+                decisionHandler(.allow)
+                return
+            }
             decisionHandler(.cancel)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            loadBundled(in: webView)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            loadBundled(in: webView)
+        }
+
+        private func loadBundled(in webView: WKWebView) {
+            guard webView.url?.scheme != "calt", let bundled = URL(string: "calt://app/") else { return }
+            webView.load(URLRequest(url: bundled))
         }
     }
 }
